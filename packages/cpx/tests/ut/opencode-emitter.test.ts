@@ -299,3 +299,31 @@ describe('opencode-emitter: reasoning 透传（DeepSeek 思考流）', () => {
     expect(asst.x_lake.data).not.toHaveProperty('reasoningTokens');
   });
 });
+
+describe('OpenCode emitter accepts only valid child routing metadata', () => {
+  it.each([
+    { parent: 'invalid parent', child: 'child-one', nested: false },
+    { parent: 'parent-one', child: 'invalid child', nested: false },
+    { parent: 'parent-one', child: null, nested: false },
+    { parent: 'parent-one', child: 'child-one', nested: true },
+  ])('handles parent=$parent child=$child', ({ parent, child, nested }) => {
+    const captures = fs.mkdtempSync(path.join(os.tmpdir(), 'cpx-validated-session-'));
+    const previous = process.env.CONTEXT_PROXY_DIR;
+    const record = JSON.parse(fs.readFileSync(FIXTURE, 'utf8').split('\n').find(line => line.trim())!);
+    record.sid = 'primary-' + (child ?? 'none').replaceAll(' ', '-');
+    record.xSessionId = child;
+    record.parentSessionId = parent;
+    try {
+      process.env.CONTEXT_PROXY_DIR = captures;
+      emit(record);
+      const file = nested
+        ? path.join(captures, parent, 'subagents', child! + '.jsonl')
+        : sessionFilePath(record.sid);
+      expect(readJsonl(file).some(row => row.type === 'assistant')).toBe(true);
+    } finally {
+      if (previous === undefined) delete process.env.CONTEXT_PROXY_DIR;
+      else process.env.CONTEXT_PROXY_DIR = previous;
+      fs.rmSync(captures, { recursive: true, force: true });
+    }
+  });
+});

@@ -132,3 +132,15 @@ describe('protocolFromPath：provider 隧道的根路径 responses 识别', () =
     expect(resolveSession('/gw/other', () => null, null, 'sid').protocol).toBeNull();
   });
 });
+
+describe('fallback routing validates external session identifiers', () => {
+  it('ignores a malformed header and keeps the valid path session', () => {
+    const headers = (name: string) => name === 'x-session-id' ? 'bad id' : null;
+    expect(resolveSession('/s/known-session/v1/messages', headers, null).sid).toBe('known-session');
+  });
+
+  it('falls back to a generated id when neither input is valid', () => {
+    const headers = (name: string) => name === 'x-session-id' ? 'a'.repeat(129) : null;
+    expect(resolveSession('/v1/messages', headers, null).sid).toMatch(/^anon-/);
+  });
+});

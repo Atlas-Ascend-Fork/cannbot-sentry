@@ -25,6 +25,7 @@
 // the conversion logic is independent per the "two independent frameworks" rule.
 
 import crypto from 'node:crypto';
+import { isSafeSid } from './session-resolver';
 import type { ProxyRecord, AnthropicContentBlock, AnthropicUsage, OpenAIUsage } from './types';
 import { sessionFilePath, subagentFilePath, subagentMetaPath, sessionMetaPath, appendClaudeLine, writeMeta } from './writer';
 
@@ -159,8 +160,11 @@ export function emit(rec: ProxyRecord): void {
   if (!body?.messages) return;
 
   const sid = rec.sid;
-  const xid = rec.xSessionId ?? null;
-  const parentId = rec.parentSessionId ?? null;
+  const invalidSessionHeader =
+    (rec.xSessionId != null && !isSafeSid(rec.xSessionId)) ||
+    (rec.parentSessionId != null && !isSafeSid(rec.parentSessionId));
+  const xid = invalidSessionHeader ? null : (rec.xSessionId ?? null);
+  const parentId = invalidSessionHeader ? null : (rec.parentSessionId ?? null);
   const agent = agentFrameworkOf(rec.userAgent);
 
   // Routing (verified on opencode 1.17.9): child sessions declare themselves
@@ -171,7 +175,7 @@ export function emit(rec: ProxyRecord): void {
   // x-session-id is the main session and any other is a child.
   let isSub: boolean;
   let mainSid: string;
-  if (parentId) {
+  if (parentId && xid) {
     isSub = true;
     mainSid = parentId;
   } else if (xid && xid !== sid) {

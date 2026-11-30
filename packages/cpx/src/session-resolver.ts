@@ -131,8 +131,10 @@ export function resolveSession(
     return { sid: defaultSid, protocol };
   }
 
-  const headerSid = headerGet('x-session-id');
-  const pathSid = sidFromPath(urlPath);
+  const rawHeaderSid = headerGet('x-session-id');
+  const rawPathSid = sidFromPath(urlPath);
+  const headerSid = isSafeSid(rawHeaderSid) ? rawHeaderSid : null;
+  const pathSid = isSafeSid(rawPathSid) ? rawPathSid : null;
 
   let sid: string | null = headerSid ?? pathSid;
   if (!sid) {
