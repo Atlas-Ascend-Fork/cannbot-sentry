@@ -50,9 +50,17 @@ function compressionLevel(): number {
 export function compressCaptureFile(plainPath: string): string {
   if (is7z(plainPath)) return plainPath;
   const out = `${plainPath}.7z`;
-  fs.rmSync(out, { force: true });
-  run7za(['a', `-mx=${compressionLevel()}`, ...SEVENZ_DETERMINISTIC, out, plainPath]);
-  if (!fs.existsSync(out) || fs.statSync(out).size === 0) throw new Error(`7z compress produced no output: ${out}`);
+  // SIGKILL/OOM/power loss bypass finally and may leave .capture-compress-* behind;
+  // startup scratch cleanup does not cover these private staging directories.
+  const stagingDir = fs.mkdtempSync(path.join(path.dirname(out), '.capture-compress-'));
+  const pending = path.join(stagingDir, path.basename(out));
+  try {
+    run7za(['a', `-mx=${compressionLevel()}`, ...SEVENZ_DETERMINISTIC, pending, plainPath]);
+    if (!fs.existsSync(pending) || fs.statSync(pending).size === 0) throw new Error(`7z compress produced no output: ${pending}`);
+    fs.renameSync(pending, out);
+  } finally {
+    fs.rmSync(stagingDir, { recursive: true, force: true });
+  }
   fs.rmSync(plainPath, { force: true });
   const legacyGz = `${plainPath}.gz`;
   if (fs.existsSync(legacyGz)) fs.rmSync(legacyGz, { force: true });
