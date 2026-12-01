@@ -43,7 +43,9 @@ import { BrandMark } from "@/components/BrandMark";
 import { UploadDialog } from "@/components/collection/UploadDialog";
 import { BAY_NAME, BRAND_NAME } from "@/lib/branding";
 import { VERSION_DISPLAY } from "@/lib/version";
-import { assembleEmbeddedHtml, captureStylesheets, downloadHtml, fallbackDownload, gatherRunExportData } from "@/lib/observe/export-html";
+// 临时适配：下载兜底函数已迁到 export-download，待新版页面落位后移除
+import { fallbackDownload } from "@/lib/observe/export-download";
+import { assembleEmbeddedHtml, captureStylesheets, downloadHtml, gatherRunExportData } from "@/lib/observe/export-html";
 import { useRunHostCaps } from "@/lib/run/host-caps";
 import { toast } from "sonner";
 import { notifyError } from "@/components/NoticeHud";
@@ -721,7 +723,6 @@ export default function RunDetailPage({ params }: { params: Promise<{ runId: str
         <div className="flex shrink-0 animate-in fade-in slide-in-from-top-1 fill-mode-backwards [animation-delay:60ms] items-center gap-2 duration-300">
           <BackButton canBack={canBack} onBack={handleBack} />
           <RunTabBar
-            className="min-w-0 flex-1"
             tabs={visibleTabs}
             active={view.tab}
             onSelect={key => navigate({ tab: key })}
