@@ -243,4 +243,151 @@ export function RunTurnsTimeline({
     syncScroll();
     scheduleMeasureView();
   }, [syncScroll, scheduleMeasureView]);
+  useLayoutEffect(() => { syncScroll(); }, [syncScroll, zoom, showPlot, collapsed]);
+  // 自绘滚动条对道区容器的读写口（滚动条自己不持有别人的 ref）
+  const hScrollSource: TimelineHScrollSource = {
+    id: lanesScrollId,
+    read: () => {
+      const el = scrollRef.current;
+      return el ? { left: el.scrollLeft, view: el.clientWidth, content: el.scrollWidth } : { left: 0, view: 0, content: 0 };
+    },
+    write: left => {
+      const el = scrollRef.current;
+      if (el) el.scrollLeft = left;
+    },
+  };
+
+  const axis = useMemo(
+    () => (model && showPlot ? buildAxis(model.startMs, model.totalMs, zoom, view) : null),
+    [model, showPlot, zoom, view],
+  );
+
+  // ② 选中区间：选中轮的时间窗（被图例滤掉的类型也照常定位，钳在轴内）
+  const selection = useMemo<Selection | null>(() => {
+    if (!model || selectedTurnId == null) return null;
+    const window = model.windowOfTurn.get(selectedTurnId);
+    if (!window) return null;
+    return {
+      startPct: clamp(((window.start - model.startMs) / model.totalMs) * 100, 0, 100),
+      endPct: clamp(((window.end - model.startMs) / model.totalMs) * 100, 0, 100),
+      startMs: window.start,
+    };
+  }, [model, selectedTurnId]);
+  // 选中轮点亮在哪根条子上：按归属（条子自己的可见轮），不按时间交叠——root
+  // 条横贯整段，任何轮都和它「交叠」，但只有它自己的轮才点亮
+  const lit = useMemo(() => {
+    const byLane = new Map<string, LaneSelection>();
+    if (!model || !selection) return { byLane, segment: null as SelectionSegment | null };
+    let segment: SelectionSegment | null = null;
+    for (const lane of model.lanes) {
+      for (const bar of lane.bars) {
+        if (!bar.windows.some(w => w.turnId === selectedTurnId)) continue;
+        // 恒定宽度的细条，落在所选轮的起点（钳在条盒内）——不随轮次时长伸缩
+        byLane.set(lane.key, {
+          color: bar.color,
+          glow: glowOf(bar.color),
+          x: (Math.max(selection.startPct, bar.startPct) / 100) * trackW,
+          w: SELECTION_BAR_PX,
+          top: swimBarTop(lane.rows, bar.row),
+        });
+        segment = byLane.get(lane.key) ?? null;
+        break;
+      }
+    }
+    return { byLane, segment };
+  }, [model, selection, selectedTurnId, trackW]);
+  const selectionByLane = lit.byLane;
+  // ② 选中层的像素几何（以柔光为主）：恒定宽度的细条——选中条是柔光的实心核，
+  // 柔光只向两侧渐隐，两者必然重合；轴上的时刻胶囊居中于所选轮起点、钳在轴内；
+  // 色取所属条子的本色，整个选中态只有一个色系
+  const sel = useMemo<SelectionGeometry | null>(() => {
+    const segment = lit.segment;
+    if (!segment || trackW <= 0) return null;
+    const beam = beamOf(segment);
+    return {
+      color: segment.color,
+      pillX: clamp(segment.x - PILL_W / 2, 0, Math.max(0, trackW - PILL_W)),
+      ...beam,
+    };
+  }, [lit.segment, trackW]);
+  const selectionStartPctRef = useRef<number | null>(null);
+  useEffect(() => { selectionStartPctRef.current = selection?.startPct ?? null; }, [selection]);
+
+  // ── 缩放 ──
+  const zoomTo = useCallback((next: number, anchorPct: number, anchorOffset: number) => {
+    const z = clamp(next, MIN_ZOOM, MAX_ZOOM);
+    if (z === zoomRef.current) return;
+    anchorRef.current = { pct: anchorPct, offset: anchorOffset };
+    zoomRef.current = z;
+    setZoom(z);
+  }, []);
+  // 渲染后把锚点放回原屏幕位置（同一提交内完成，不闪）
+  useLayoutEffect(() => {
+    const anchor = anchorRef.current;
+    if (!anchor) return;
+    anchorRef.current = null;
+    const el = scrollRef.current;
+    const track = trackRef.current;
+    if (!el || !track || track.offsetWidth <= 0) return;
+    el.scrollLeft = Math.max(0, (anchor.pct / 100) * track.offsetWidth - anchor.offset);
+  }, [zoom]);
+
+  /** 步进缩放：锚点 = 视野内的选中区间起点，否则视口中心 */
+  const zoomBy = useCallback((factor: number) => {
+    const el = scrollRef.current;
+    const track = trackRef.current;
+    const next = zoomRef.current * factor;
+    if (!el || !track || track.offsetWidth <= 0) {
+      zoomTo(next, 50, 0);
+      return;
+    }
+    const pct = selectionStartPctRef.current;
+    const x = pct == null ? NaN : (pct / 100) * track.offsetWidth;
+    if (pct != null && x >= el.scrollLeft && x <= el.scrollLeft + el.clientWidth) {
+      zoomTo(next, pct, x - el.scrollLeft);
+    } else {
+      zoomTo(next, ((el.scrollLeft + el.clientWidth / 2) / track.offsetWidth) * 100, el.clientWidth / 2);
+    }
+  }, [zoomTo]);
+
+  // 滚轮：Ctrl/⌘ = 以光标为锚缩放；放大后纵轮横走时间轴——但道多到需要纵向
+  // 翻时让位原生纵滚（横向走滚动条或 Shift+滚轮）。React 的 onWheel 是 passive
+  // 的，preventDefault 须走原生监听
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      const track = trackRef.current;
+      if (!track || track.offsetWidth <= 0) return;
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        const rect = track.getBoundingClientRect();
+        const pct = clamp(((e.clientX - rect.left) / rect.width) * 100, 0, 100);
+        const offset = e.clientX - el.getBoundingClientRect().left;
+        zoomTo(zoomRef.current * (e.deltaY < 0 ? ZOOM_FACTOR : 1 / ZOOM_FACTOR), pct, offset);
+        return;
+      }
+      const v = vScrollRef.current;
+      const scrollsVertically = v !== null && v.scrollHeight > v.clientHeight + 1;
+      if (zoomRef.current > MIN_ZOOM && el.scrollWidth > el.clientWidth && !scrollsVertically) {
+        e.preventDefault();
+        el.scrollLeft += e.deltaY;
+      }
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [showPlot, collapsed, zoomTo]);
+
+  // ② 跟随：选中区间起点走出视野（放大后才会发生）→ 平滑滚到视野中央
+  useEffect(() => {
+    if (!selection) return;
+    const el = scrollRef.current;
+    const track = trackRef.current;
+    if (!el || !track || track.offsetWidth <= 0 || el.scrollWidth <= el.clientWidth) return;
+    const x = (selection.startPct / 100) * track.offsetWidth;
+    if (x >= el.scrollLeft + FOLLOW_MARGIN_PX && x <= el.scrollLeft + el.clientWidth - FOLLOW_MARGIN_PX) return;
+    const left = Math.max(0, x - el.clientWidth / 2);
+    if (typeof el.scrollTo === "function") el.scrollTo({ left, behavior: "smooth" });
+    else el.scrollLeft = left;
+  }, [selection, showPlot]);
 }
