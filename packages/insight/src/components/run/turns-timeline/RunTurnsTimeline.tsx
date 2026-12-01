@@ -119,3 +119,128 @@ export interface RunTurnsTimelineProps {
 function clamp(n: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, n));
 }
+
+export function RunTurnsTimeline({
+  agents,
+  bridges,
+  lanes,
+  lanesInferred,
+  selectedTurnId,
+  onSelectTurn,
+  children,
+}: RunTurnsTimelineProps) {
+  const [zoom, setZoom] = useState(MIN_ZOOM);
+  const [thresholdIndex, setThresholdIndex] = useState<number>(DEFAULT_THRESHOLD_INDEX);
+  const [hiddenTypes, setHiddenTypes] = useState<ReadonlySet<string>>(() => new Set());
+  const [measuring, setMeasuring] = useState(false);
+  const [measure, setMeasure] = useState<{ a: MeasurePoint; b: MeasurePoint | null } | null>(null);
+  const [collapsed, setCollapsed] = useState(false);
+  /** 可视窗口（整段时长的百分比范围）——刻度只为它生成；{0,0} = 尚未测量 */
+  const [view, setView] = useState<AxisView>({ fromPct: 0, toPct: 0 });
+  const [hover, setHover] = useState<{ bar: SwimBar; x: number; y: number } | null>(null);
+  /** 轨道像素宽：选中层的几何全用它换算成 px，位移才能走 transform */
+  const [trackW, setTrackW] = useState(0);
+
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const lanesScrollId = useId();
+  const trackRef = useRef<HTMLDivElement>(null);
+  const vScrollRef = useRef<HTMLDivElement>(null);
+  const axisScrollRef = useRef<HTMLDivElement>(null);
+  const hScrollRef = useRef<TimelineHScrollHandle>(null);
+  const hoverLineRef = useRef<HTMLDivElement>(null);
+  const hoverTimeRef = useRef<HTMLSpanElement>(null);
+  const anchorRef = useRef<{ pct: number; offset: number } | null>(null);
+
+  // 回调与状态的只读镜像：事件回调读镜像而非闭包捕获，身份恒定
+  const latestOnSelect = useRef(onSelectTurn);
+  useEffect(() => { latestOnSelect.current = onSelectTurn; }, [onSelectTurn]);
+  const zoomRef = useRef(zoom);
+  useEffect(() => { zoomRef.current = zoom; }, [zoom]);
+  const measuringRef = useRef(measuring);
+  useEffect(() => { measuringRef.current = measuring; }, [measuring]);
+
+  const thresholdMs = (THRESHOLDS[thresholdIndex] ?? THRESHOLDS[DEFAULT_THRESHOLD_INDEX]).ms;
+  const model = useMemo(
+    () => (agents ? buildSwimlaneModel({ agents, bridges, lanes, thresholdMs, hiddenTypes }) : null),
+    [agents, bridges, lanes, thresholdMs, hiddenTypes],
+  );
+  const modelRef = useRef(model);
+  useEffect(() => { modelRef.current = model; }, [model]);
+
+  const showPlot = model !== null && model.lanes.length > 0;
+
+  // ── 可视窗口测量：滚动（rAF 节流）与缩放/折叠（提交内同步）两条路 ──
+  const measureView = useCallback(() => {
+    const el = scrollRef.current;
+    const track = trackRef.current;
+    if (!el || !track || track.offsetWidth <= 0) return;
+    const width = track.offsetWidth;
+    const next = { fromPct: (el.scrollLeft / width) * 100, toPct: ((el.scrollLeft + el.clientWidth) / width) * 100 };
+    setView(prev => (Math.abs(prev.fromPct - next.fromPct) < 0.01 && Math.abs(prev.toPct - next.toPct) < 0.01 ? prev : next));
+  }, []);
+  const viewFrame = useRef<number | null>(null);
+  const scheduleMeasureView = useCallback(() => {
+    if (typeof requestAnimationFrame !== "function") {
+      measureView();
+      return;
+    }
+    if (viewFrame.current !== null) return;
+    viewFrame.current = requestAnimationFrame(() => {
+      viewFrame.current = null;
+      measureView();
+    });
+  }, [measureView]);
+  useEffect(() => () => {
+    if (viewFrame.current !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(viewFrame.current);
+  }, []);
+  useLayoutEffect(() => { measureView(); }, [measureView, showPlot, collapsed, zoom]);
+
+  const measureTrack = useCallback(() => {
+    const w = trackRef.current?.getBoundingClientRect().width ?? 0;
+    setTrackW(prev => (prev === w ? prev : w));
+  }, []);
+  useLayoutEffect(measureTrack, [measureTrack, showPlot, collapsed, zoom]);
+  // 视口变宽窄（窗口缩放 / 侧栏开合）：轨道随之变宽，重测
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!showPlot || collapsed || !el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      measureTrack();
+      scheduleMeasureView();
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [showPlot, collapsed, measureTrack, scheduleMeasureView]);
+  // 选中层只在「换选」时滑动；缩放 / 轨道变宽窄（首帧布局落定、窗口缩放）是
+  // 几何换算变了而不是选了别的轮——直接落位（data-sel-instant 关掉过渡）。标记要
+  // 等到「再下一帧」才移除：提交若发生在某帧 rAF 阶段之前，单层 rAF 会在样式计算
+  // 前就把标记拿掉，新位置就带着过渡飘过去；嵌套两帧保证至少有一帧以无过渡绘制
+  useLayoutEffect(() => {
+    const host = vScrollRef.current;
+    if (!host) return;
+    host.setAttribute("data-sel-instant", "");
+    if (typeof requestAnimationFrame !== "function") return;
+    let second = 0;
+    const first = requestAnimationFrame(() => {
+      second = requestAnimationFrame(() => host.removeAttribute("data-sel-instant"));
+    });
+    return () => {
+      cancelAnimationFrame(first);
+      cancelAnimationFrame(second);
+      // 标记由本效果独占：换缩放档时先撤，重跑时再加（中间不绘制）
+      host.removeAttribute("data-sel-instant");
+    };
+  }, [showPlot, collapsed, zoom, trackW]);
+
+  // ── 横向滚动位置只有一个来源（道区容器）：轴区与滚动条镜像它 ──
+  const syncScroll = useCallback(() => {
+    const el = scrollRef.current;
+    const axis = axisScrollRef.current;
+    if (el && axis && axis.scrollLeft !== el.scrollLeft) axis.scrollLeft = el.scrollLeft;
+    hScrollRef.current?.sync();
+  }, []);
+  const onLanesScroll = useCallback(() => {
+    syncScroll();
+    scheduleMeasureView();
+  }, [syncScroll, scheduleMeasureView]);
+}
