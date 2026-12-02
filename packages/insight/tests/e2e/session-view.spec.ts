@@ -6,6 +6,10 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
 // Solo 会话视图（`/run/solo:<taskId>`——会话以 solo run 形态打开同一工作
 // 台）：默认 Overview、Markdown 导出（solo 专属 title 锚点按钮）、可切
 // Turns（跨成员搜索胶囊）与 Perf（会话级工具耗时卡——claude-sample 带
@@ -22,8 +26,14 @@ test.describe("Solo 会话视图", () => {
 
     // 与 run 同壳同默认（DEFAULT_RUN_TAB 单一源），tab 导航在场
     await run.expectTabActive("overview");
-    // Markdown 导出（solo 专属动作；图标钮走 title 语义锚点）
-    await expect(page.getByTitle("导出 Markdown")).toBeVisible();
+    // 导出收成一个菜单（页头一个图标钮）：打开后 Markdown（solo 专属条目）与
+    // SQLite / 原始文件 zip（全 run 形态可用）条目在场；下载旅程见 export-db /
+    // export-archive
+    await expect(run.exportTrigger()).toBeVisible();
+    await run.openExportMenu();
+    await expect(run.exportMenuItem("markdown")).toBeVisible();
+    await expect(run.exportMenuItem("sqlite")).toBeVisible();
+    await expect(run.exportMenuItem("archive")).toBeVisible();
   });
 
   test("solo 视图可切 Turns 与 Perf：会话级工具耗时卡照常渲染", async ({ page }) => {
