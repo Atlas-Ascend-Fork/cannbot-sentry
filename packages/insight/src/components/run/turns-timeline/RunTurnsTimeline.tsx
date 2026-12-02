@@ -390,4 +390,105 @@ export function RunTurnsTimeline({
     if (typeof el.scrollTo === "function") el.scrollTo({ left, behavior: "smooth" });
     else el.scrollLeft = left;
   }, [selection, showPlot]);
+
+  // ── 交互 ──
+  const pctAt = useCallback((clientX: number): number | null => {
+    const track = trackRef.current;
+    if (!track || !modelRef.current) return null;
+    const rect = track.getBoundingClientRect();
+    if (rect.width <= 0) return null;
+    return clamp(((clientX - rect.left) / rect.width) * 100, 0, 100);
+  }, []);
+
+  const addMeasurePoint = useCallback((pct: number) => {
+    const m = modelRef.current;
+    if (!m) return;
+    const point = { pct, ms: m.startMs + (pct / 100) * m.totalMs };
+    // 两点已齐，第三点重新起测
+    setMeasure(prev => (prev && !prev.b ? { a: prev.a, b: point } : { a: point, b: null }));
+  }, []);
+
+  /** ① 单击即跳：落点所在道 → 该道在点击时刻的可见轮 */
+  const onTrackClick = useCallback((e: ReactMouseEvent<HTMLDivElement>) => {
+    const m = modelRef.current;
+    const pct = pctAt(e.clientX);
+    if (!m || pct == null) return;
+    if (measuringRef.current) {
+      addMeasurePoint(pct);
+      return;
+    }
+    const laneEl = (e.target as HTMLElement).closest<HTMLElement>("[data-lane]");
+    const lane = laneEl ? m.lanes.find(l => l.key === laneEl.dataset.lane) : undefined;
+    if (!lane) return;
+    const t = m.startMs + (pct / 100) * m.totalMs;
+    const target = lane.kind === "root"
+      ? pickTurnAt(lane.windows, t)
+      : (() => {
+          const bar = lane.bars.find(b => t >= b.tip.startMs && t <= b.tip.endMs);
+          return bar ? pickTurnAt(bar.windows, t) : null;
+        })();
+    if (target) latestOnSelect.current(target.turnId);
+  }, [pctAt, addMeasurePoint]);
+
+  // 测距模式的瞄准线（道区）+ 时刻牌（轴区）：只在测距时出现——普通模式下悬停
+  // 只提亮条子弹浮窗，不立线（点击后鼠标停在原地，一根深色线常驻会被当成
+  // 「选中」误读）。直写 DOM（mousemove 频率高，不进 React 渲染）
+  const onTrackMove = useCallback((e: ReactMouseEvent<HTMLDivElement>) => {
+    const m = modelRef.current;
+    const pct = pctAt(e.clientX);
+    const line = hoverLineRef.current;
+    const time = hoverTimeRef.current;
+    if (!measuringRef.current) return;
+    if (!m || pct == null || !line || !time) return;
+    line.style.left = `${pct}%`;
+    line.style.opacity = "1";
+    time.textContent = fmtClock(m.startMs + (pct / 100) * m.totalMs);
+    time.style.left = `${pct}%`;
+    time.style.opacity = "1";
+    time.style.transform = pct > CURSOR_FLIP_PCT ? "translateX(calc(-100% - 6px))" : "translateX(6px)";
+  }, [pctAt]);
+  const onTrackLeave = useCallback(() => {
+    const line = hoverLineRef.current;
+    const time = hoverTimeRef.current;
+    if (line) line.style.opacity = "0";
+    if (time) time.style.opacity = "0";
+  }, []);
+  // 关掉测距的瞬间鼠标可能正停在道上：瞄准线随之收起
+  useEffect(() => {
+    if (measuring) return;
+    const line = hoverLineRef.current;
+    const time = hoverTimeRef.current;
+    if (line) line.style.opacity = "0";
+    if (time) time.style.opacity = "0";
+  }, [measuring]);
+
+  const onHover = useCallback((bar: SwimBar | null, anchor: DOMRect | null) => {
+    setHover(bar && anchor ? { bar, x: anchor.left + anchor.width / 2, y: anchor.bottom } : null);
+  }, []);
+
+  const toggleMeasuring = useCallback(() => {
+    setMeasuring(prev => !prev);
+    setMeasure(null);
+  }, []);
+
+  const toggleType = useCallback((key: string) => {
+    setHiddenTypes(prev => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+  const anyHidden = model ? model.legend.some(item => hiddenTypes.has(item.key)) : false;
+  const toggleAllTypes = useCallback(() => {
+    setHiddenTypes(prev => (prev.size > 0 ? new Set<string>() : new Set(modelRef.current?.legend.map(item => item.key) ?? [])));
+  }, []);
+
+  const tip = hover?.bar.tip;
+  // 图分支的前置条件：模型、有道、有轴三者同时成立（上面 showPlot 已含前两条）
+  const plot = model && showPlot && axis ? { model, axis } : null;
+  const summary = model
+    ? `${model.agentCount} 执行 · 子代理 ${model.subagentCount} · 最大并发 ${model.maxConcurrency}${lanesInferred ? " · 车道按内容推断" : ""}`
+    : null;
+
 }
