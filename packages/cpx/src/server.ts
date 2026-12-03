@@ -231,7 +231,7 @@ async function handleProxy(req: http.IncomingMessage, res: http.ServerResponse, 
   if (isSseResponse || isSseRequested) {
     await handleStream(req, res, upstreamRes, sid, protocol, parsedBody, receivedAt, arrivalSeq, dumpId, respContentType);
   } else {
-    await handleNonStream(res, upstreamRes, sid, protocol, parsedBody, receivedAt, arrivalSeq, dumpId, respContentType);
+    await handleNonStream(req, res, upstreamRes, sid, protocol, parsedBody, receivedAt, arrivalSeq, dumpId, respContentType);
   }
 }
 
@@ -320,6 +320,7 @@ async function handleStream(
 }
 
 async function handleNonStream(
+  req: http.IncomingMessage,
   res: http.ServerResponse,
   upstreamRes: Response,
   sid: string,
@@ -368,7 +369,7 @@ async function handleNonStream(
   const completedAt = Date.now();
   let rec: ProxyRecord | null = null;
   try {
-    rec = buildRecord(sid, protocol, requestBody, upstreamRes.status, reassembled, receivedAt, completedAt, null, null, completedAt);
+    rec = buildRecord(sid, protocol, requestBody, upstreamRes.status, reassembled, receivedAt, completedAt, req, null, completedAt);
   } catch { /* abandoned — submit(null) still advances the sequence */ }
   orderedDispatch.submit(arrivalSeq, rec);
 

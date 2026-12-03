@@ -15,6 +15,9 @@
 // （proxy 层 IT：spawnProxy 直起 server.ts，不经 cpx-cli——被测物是代理
 //  本身的错误路径；stub 用 raw 剧本构造「完整送达的头 + 无效 gzip 体」。）
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { spawn, type ChildProcess } from 'node:child_process';
+import http from 'node:http';
+import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createSandbox, type Sandbox } from './harness/sandbox';
@@ -110,4 +113,150 @@ describe('cpx 非流式响应体读取失败 E2E（墓碑推进，dispatcher 不
     expect(assistant).toHaveLength(1);
     expect(JSON.stringify(assistant[0])).toContain('ok');
   }, 60000);
+});
+
+describe('nonstream request metadata through the actual proxy', () => {
+  const PINNED = 'host-nonstream-pinned';
+  const REPLY = { model: 'host-fixture', choices: [{ message: { role: 'assistant', content: 'host reply' }, finish_reason: 'stop' }], usage: { prompt_tokens: 2, completion_tokens: 3 } };
+  let temporary: string;
+  let captures: string;
+  let upstream: http.Server;
+  let proxy: ChildProcess;
+  let endpoint: string;
+  const forwardedByRequest = new Map<string, number>();
+  let requestSequence = 0;
+
+  function readLines(file: string): Record<string, any>[] {
+    return fs.readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  }
+
+  async function readWhenReady<T>(read: () => T | undefined, file: string): Promise<T> {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const value = read();
+      if (value !== undefined) return value;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    throw new Error(`Capture was not written: ${file}`);
+  }
+
+  function readAssistant(file: string) {
+    return readWhenReady(
+      () => fs.existsSync(file) ? readLines(file).find(line => line.type === 'assistant') : undefined,
+      file,
+    );
+  }
+
+  function readMeta(file: string) {
+    return readWhenReady(() => fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : undefined, file);
+  }
+
+  async function send(sid: string, agent?: string, parent?: string, stream = false): Promise<void> {
+    const headers: Record<string, string> = { 'content-type': 'application/json', 'x-session-id': sid };
+    if (agent) headers['user-agent'] = `${agent}/1.2.3`;
+    if (parent) headers['x-parent-session-id'] = parent;
+    const requestText = `host request ${sid} #${++requestSequence}`;
+    const response = await fetch(`${endpoint}/v1/chat/completions`, {
+      method: 'POST', headers,
+      body: JSON.stringify({ model: 'host-fixture', stream, messages: [{ role: 'user', content: requestText }] }),
+    });
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    if (stream) expect(text).toContain('[DONE]');
+    else expect(JSON.parse(text)).toEqual(REPLY);
+    expect(forwardedByRequest.get(requestText)).toBe(1);
+  }
+
+  beforeAll(async () => {
+    temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'cpx-nonstream-host-'));
+    captures = path.join(temporary, 'captures');
+    upstream = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', chunk => { body += chunk; });
+      req.on('end', () => {
+        const request = JSON.parse(body);
+        const requestText = request.messages[0].content;
+        forwardedByRequest.set(requestText, (forwardedByRequest.get(requestText) ?? 0) + 1);
+        if (request.stream) {
+          res.writeHead(200, { 'content-type': 'text/event-stream' });
+          res.end(`data: ${JSON.stringify({ model: 'host-fixture', choices: [{ delta: { content: 'host reply' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
+        } else {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify(REPLY));
+        }
+      });
+    });
+    await new Promise<void>((resolve, reject) => {
+      upstream.once('error', reject);
+      upstream.listen(0, '127.0.0.1', resolve);
+    });
+    const base = `http://127.0.0.1:${(upstream.address() as { port: number }).port}`;
+    const env: NodeJS.ProcessEnv = { ...process.env, CONTEXT_PROXY_DIR: captures, CONTEXT_PROXY_PORT: '0', CONTEXT_PROXY_SESSION_ID: PINNED, CONTEXT_PROXY_OPENAI_UPSTREAM: base, CONTEXT_PROXY_PROVIDER_UPSTREAMS: '{}' };
+    for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) delete env[key];
+    proxy = spawn(process.execPath, [path.resolve('node_modules/tsx/dist/cli.mjs'), path.resolve('src/server.ts')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    endpoint = await new Promise<string>((resolve, reject) => {
+      let output = '';
+      proxy.once('error', reject);
+      proxy.once('exit', code => reject(new Error(`Proxy exited before startup: ${code}`)));
+      proxy.stdout!.on('data', chunk => {
+        output += chunk.toString();
+        const match = output.match(/listening on (http:\/\/127\.0\.0\.1:\d+)/);
+        if (match) resolve(match[1]);
+      });
+      proxy.stderr!.on('data', chunk => { output += chunk.toString(); });
+    });
+  });
+
+  afterAll(async () => {
+    if (proxy && proxy.exitCode == null) {
+      await new Promise<void>(resolve => {
+        proxy.once('exit', () => resolve());
+        proxy.kill('SIGTERM');
+      });
+    }
+    if (upstream?.listening) await new Promise<void>(resolve => upstream.close(() => resolve()));
+    if (temporary) fs.rmSync(temporary, { recursive: true, force: true });
+  });
+
+    it.each(['opencode', 'cannbot'])('retains %s identity for JSON replies', async agent => {
+      const sid = `host-json-${agent}`;
+      await send(sid, agent);
+      const metaFile = path.join(captures, `cpx-${sid}.meta.json`);
+      const meta = await readMeta(metaFile);
+      expect(meta.x_lake.data.framework).toBe(agent);
+      const assistant = await readAssistant(path.join(captures, `cpx-${sid}.jsonl`));
+      expect(assistant?.source).toBe(`${agent}-proxy`);
+      expect(assistant?.message.content).toEqual([{ type: 'text', text: 'host reply' }]);
+      expect(assistant?.message.usage).toMatchObject({ input_tokens: 2, output_tokens: 3 });
+    });
+
+    it.each(['opencode', 'cannbot'])('keeps a %s JSON child under its declared parent', async agent => {
+      const sid = `host-child-${agent}`;
+      const parent = `host-parent-${agent}`;
+      await send(sid, agent, parent);
+      const file = path.join(captures, parent, 'subagents', `${sid}.jsonl`);
+      const assistant = await readAssistant(file);
+      expect(fs.existsSync(path.join(captures, `cpx-${sid}.jsonl`))).toBe(false);
+      expect(assistant?.source).toBe(`${agent}-proxy`);
+      expect(assistant?.message.content).toEqual([{ type: 'text', text: 'host reply' }]);
+      const manifest = path.join(captures, `cpx-${PINNED}.sids`);
+      expect(fs.existsSync(manifest) ? fs.readFileSync(manifest, 'utf8').split('\n') : []).not.toContain(sid);
+    });
+
+    it.each(['opencode', 'cannbot'])('preserves %s streaming identity as a control', async agent => {
+      const sid = `host-stream-${agent}`;
+      await send(sid, agent, undefined, true);
+      const metaFile = path.join(captures, `cpx-${sid}.meta.json`);
+      const meta = await readMeta(metaFile);
+      expect(meta.x_lake.data.framework).toBe(agent);
+      const assistant = await readAssistant(path.join(captures, `cpx-${sid}.jsonl`));
+      expect(assistant?.source).toBe(`${agent}-proxy`);
+      expect(assistant?.message.content).toEqual([{ type: 'text', text: 'host reply' }]);
+    });
+
+    it('retains the existing fallback for requests without agent metadata', async () => {
+      await send('host-legacy');
+      const assistant = await readAssistant(path.join(captures, 'cpx-host-legacy.jsonl'));
+      expect(assistant?.source).toBe('opencode-proxy');
+      expect(assistant?.message.content).toEqual([{ type: 'text', text: 'host reply' }]);
+    });
 });

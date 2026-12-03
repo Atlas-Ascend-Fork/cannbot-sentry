@@ -1,5 +1,7 @@
 # context-cpx（`cpx`）
 
+非流式 JSON 与流式响应都保留请求的会话元数据。代理用 `x-parent-session-id` 关联子会话，并通过 `user-agent` 区分 CANNBot 与 opencode。子会话归在父会话目录，独立主会话导入清单只记录主会话。
+
 ## 项目介绍
 
 LLM coding agent（Claude Code / opencode / CANNBot / Codex …）本质是黑盒：发给模型的完整上下文、system prompt 的增长、注入的 skills、子代理的 token 消耗、每轮真实延迟——既看不全也留不下来，行为难以复现。context-cpx 在 agent 与模型 API 之间放一个透传捕获代理，把 wire 层发生的一切 verbatim 明文留存。
