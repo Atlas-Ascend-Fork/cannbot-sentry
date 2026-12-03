@@ -392,9 +392,15 @@ class ResponsesApiReassembler implements Reassembler {
         const state = this.items.get(idx);
         if (state && item) {
           if (item.type === 'message' && Array.isArray(item.content)) {
+            let completedText = '';
+            let hasText = false;
             for (const b of item.content as Array<Record<string, unknown>>) {
-              if (b.type === 'output_text' && typeof b.text === 'string') state.text = b.text;
+              if (b.type === 'output_text' && typeof b.text === 'string') {
+                completedText += b.text;
+                hasText = true;
+              }
             }
+            if (hasText) state.text = completedText;
           }
           if (item.type === 'function_call') {
             state.name = item.name as string | undefined;
@@ -524,11 +530,11 @@ export function reassembleResponsesJson(json: Record<string, unknown>): Reassemb
   const content: AnthropicContentBlock[] = [];
   for (const item of output) {
     if (item.type === 'message' && Array.isArray(item.content)) {
+      let text = '';
       for (const b of item.content as Array<Record<string, unknown>>) {
-        if (b.type === 'output_text' && typeof b.text === 'string' && b.text) {
-          content.push({ type: 'text', text: b.text });
-        }
+        if (b.type === 'output_text' && typeof b.text === 'string') text += b.text;
       }
+      if (text) content.push({ type: 'text', text });
     } else if (item.type === 'reasoning') {
       // 两种字段形态：summary[]（OpenAI 规范）/ content[]（网关实测）
       const rItem = item as { content?: Array<Record<string, unknown>>; summary?: Array<Record<string, unknown>> };

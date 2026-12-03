@@ -384,3 +384,109 @@ describe('reassembleResponsesJson（非流式）: output[] 三类 item + usage',
     expect(res.stop_reason).toBe('failed');
   });
 });
+
+describe('stream-reassembler: Responses completed text parts', () => {
+  function messageEvents(parts: string[], deltas: string[] = []): object[] {
+    return [
+      { type: 'response.output_item.added', output_index: 0, item: { type: 'message', role: 'assistant' } },
+      ...deltas.map((delta, content_index) => ({
+        type: 'response.output_text.delta', output_index: 0, content_index, delta,
+      })),
+      { type: 'response.output_item.done', output_index: 0, item: {
+        type: 'message', role: 'assistant',
+        content: parts.map(text => ({ type: 'output_text', text, annotations: [] })),
+      } },
+      { type: 'response.completed', response: { status: 'completed', model: 'test-model',
+        usage: { input_tokens: 5, output_tokens: 4 } } },
+    ];
+  }
+
+  it('keeps every completed text part instead of just the last part', () => {
+    const r = createReassembler('responses');
+    r.feed(sse(messageEvents(['Hello ', 'world'])));
+    expect(r.result().content).toEqual([{ type: 'text', text: 'Hello world' }]);
+  });
+
+  it('replaces streamed partial text with the full snapshot without duplicating it', () => {
+    const r = createReassembler('responses');
+    r.feed(sse(messageEvents(['Hello ', 'world'], ['Hello ', 'wor'])));
+    expect(r.result().content).toEqual([{ type: 'text', text: 'Hello world' }]);
+    expect(r.result().usage).toEqual({ input_tokens: 5, output_tokens: 4,
+      cache_read_input_tokens: undefined });
+    expect(r.result().firstTokenAt).toBeTypeOf('number');
+  });
+
+  it('keeps part order across fragmented SSE feeds and empty parts', () => {
+    const r = createReassembler('responses');
+    const stream = sse(messageEvents(['前半', '', '后半']));
+    for (let offset = 0; offset < stream.length; offset += 7) r.feed(stream.slice(offset, offset + 7));
+    expect(r.result().content).toEqual([{ type: 'text', text: '前半后半' }]);
+  });
+
+  it('keeps a single completed part and preserves deltas when no text snapshot exists', () => {
+    const single = createReassembler('responses');
+    single.feed(sse(messageEvents(['answer'], ['ans'])));
+    expect(single.result().content).toEqual([{ type: 'text', text: 'answer' }]);
+    const noText = createReassembler('responses');
+    noText.feed(sse([
+      { type: 'response.output_item.added', output_index: 0, item: { type: 'message' } },
+      { type: 'response.output_text.delta', output_index: 0, delta: 'partial' },
+      { type: 'response.output_item.done', output_index: 0,
+        item: { type: 'message', content: [{ type: 'refusal', refusal: 'synthetic refusal' }] } },
+    ]));
+    expect(noText.result().content).toEqual([{ type: 'text', text: 'partial' }]);
+  });
+
+  it('preserves output item order and function calls around a multipart message', () => {
+    const r = createReassembler('responses');
+    r.feed(sse([
+      { type: 'response.output_item.added', output_index: 1,
+        item: { type: 'function_call', call_id: 'synthetic-call', name: 'read' } },
+      { type: 'response.output_item.done', output_index: 1,
+        item: { type: 'function_call', call_id: 'synthetic-call', name: 'read', arguments: '{"path":"sample.ts"}' } },
+      ...messageEvents(['A', 'B']),
+    ]));
+    expect(r.result().content).toEqual([
+      { type: 'text', text: 'AB' },
+      { type: 'tool_use', id: 'synthetic-call', name: 'read', input: { path: 'sample.ts' } },
+    ]);
+  });
+});
+
+
+describe.each([1, 7, 10000])('Responses JSON/SSE message text parity, chunk width %i', width => {
+  it.each([
+    { name: 'two parts in one message', parts: [['A', 'B']], expected: [{ type: 'text', text: 'AB' }], rendered: 'AB' },
+    { name: 'empty and Unicode parts with an intended newline', parts: [['', '汉字', '\n', '🙂', '']], expected: [{ type: 'text', text: '汉字\n🙂' }], rendered: '汉字\n🙂' },
+    { name: 'separate messages retain their boundary', parts: [['A', 'B'], ['C', 'D']], expected: [{ type: 'text', text: 'AB' }, { type: 'text', text: 'CD' }], rendered: 'AB\nCD' },
+    { name: 'empty text remains absent', parts: [['', '']], expected: [], rendered: '' },
+    { name: 'single text remains unchanged', parts: [['plain']], expected: [{ type: 'text', text: 'plain' }], rendered: 'plain' },
+  ])('$name', ({ parts, expected, rendered }) => {
+    const output = parts.map(texts => ({
+      type: 'message', role: 'assistant',
+      content: texts.map(text => ({ type: 'output_text', text })),
+    }));
+    const response = { model: 'fixture-model', status: 'completed', output, usage: { input_tokens: 3, output_tokens: 4 } };
+    const events: object[] = [];
+    output.forEach((item, output_index) => {
+      events.push(
+        { type: 'response.output_item.added', output_index, item: { type: 'message', role: 'assistant' } },
+        { type: 'response.output_text.delta', output_index, delta: 'incomplete' },
+        { type: 'response.output_item.done', output_index, item },
+      );
+    });
+    events.push({ type: 'response.completed', response });
+    const wire = sse(events);
+    const stream = createReassembler('responses');
+    for (let offset = 0; offset < wire.length; offset += width) stream.feed(wire.slice(offset, offset + width));
+    const streaming = stream.result();
+    const nonstreaming = reassembleResponsesJson(response);
+    expect(streaming.content).toEqual(expected);
+    expect(nonstreaming.content).toEqual(expected);
+    expect(nonstreaming.content.map(block => block.text ?? '').join('\n')).toBe(rendered);
+    expect(nonstreaming.model).toBe(streaming.model);
+    expect(nonstreaming.stop_reason).toBe(streaming.stop_reason);
+    expect(nonstreaming.usage).toEqual(streaming.usage);
+    expect(nonstreaming.usage).toMatchObject({ input_tokens: 3, output_tokens: 4 });
+  });
+});
