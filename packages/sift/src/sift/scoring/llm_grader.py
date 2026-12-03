@@ -260,8 +260,18 @@ class LLMGrader:
                 results_by_index[idx] = item
 
         for i, a in enumerate(assertions):
-            entry = results_by_index.get(i, {})
-            verdict_str = entry.get("verdict", "FAIL").upper()
+            entry = results_by_index.get(i)
+            if entry is None:
+                results.append(
+                    _unevaluated_expectation(
+                        a.name, "No grading entry for this assertion"
+                    )
+                )
+                continue
+            raw_verdict = entry.get("verdict")
+            verdict_str = (
+                raw_verdict.upper() if isinstance(raw_verdict, str) else "UNEVAL"
+            )
             try:
                 verdict = AssertionVerdict(verdict_str)
             except ValueError:
