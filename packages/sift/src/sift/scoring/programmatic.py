@@ -16,6 +16,7 @@ import logging
 import re
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -38,6 +39,43 @@ class ExecutionEvidence(NamedTuple):
     tool_trace: list | None = None
     num_turns: int = 0
     stop_reason: str = ""
+
+
+def _is_within_output_dir(target: Path, output_dir: Path) -> bool:
+    try:
+        return target.resolve().is_relative_to(output_dir.resolve())
+    except (OSError, RuntimeError):
+        return False
+
+
+def _scoped_target(
+    params: dict, output_dir: Path
+) -> tuple[str, Path, tuple[AssertionVerdict, str] | None]:
+    filepath = params.get("path", "")
+    target = output_dir / filepath if filepath else output_dir
+    if not _is_within_output_dir(target, output_dir):
+        return (
+            filepath,
+            target,
+            (AssertionVerdict.ERROR, f"Path outside output directory: {filepath}"),
+        )
+    if filepath and not target.exists():
+        return filepath, target, (AssertionVerdict.FAIL, f"Path not found: {filepath}")
+    return filepath, target, None
+
+
+def _scoped_files(
+    target: Path, output_dir: Path
+) -> Iterator[tuple[Path, tuple[AssertionVerdict, str] | None]]:
+    for path in target.rglob("*"):
+        if not _is_within_output_dir(path, output_dir):
+            yield (
+                path,
+                (AssertionVerdict.ERROR, f"Path outside output directory: {path.name}"),
+            )
+            return
+        if path.is_file():
+            yield path, None
 
 
 class ProgrammaticChecker:
@@ -87,8 +125,9 @@ class ProgrammaticChecker:
             if transcript and re.search(pattern, transcript):
                 return AssertionVerdict.PASS, f"Pattern '{pattern}' found in transcript"
             return AssertionVerdict.FAIL, f"Pattern '{pattern}' not found in transcript"
-        filepath = params.get("path", "")
-        target = output_dir / filepath if filepath else output_dir
+        filepath, target, scope_error = _scoped_target(params, output_dir)
+        if scope_error is not None:
+            return scope_error
         if target.is_file():
             content = target.read_text(encoding="utf-8", errors="replace")
             if re.search(pattern, content):
@@ -100,9 +139,9 @@ class ProgrammaticChecker:
                 AssertionVerdict.FAIL,
                 f"Pattern '{pattern}' not found in {filepath or target}",
             )
-        for f in output_dir.rglob("*"):
-            if not (f.is_file()):
-                continue
+        for f, scope_error in _scoped_files(target, output_dir):
+            if scope_error is not None:
+                return scope_error
             try:
                 content = f.read_text(encoding="utf-8", errors="replace")
                 if re.search(pattern, content):
@@ -117,7 +156,7 @@ class ProgrammaticChecker:
                 continue
         # Fallback: search in transcript (supports advisory/knowledge skills with no file output)
         transcript = ctx.get("transcript", "")
-        if transcript and re.search(pattern, transcript):
+        if not filepath and transcript and re.search(pattern, transcript):
             return AssertionVerdict.PASS, f"Pattern '{pattern}' found in transcript"
         return (
             AssertionVerdict.FAIL,
@@ -141,8 +180,9 @@ class ProgrammaticChecker:
     ) -> tuple[AssertionVerdict, str]:
         min_lines = params.get("min")
         max_lines = params.get("max")
-        filepath = params.get("path", "")
-        target = output_dir / filepath if filepath else output_dir
+        _, target, scope_error = _scoped_target(params, output_dir)
+        if scope_error is not None:
+            return scope_error
 
         if target.is_file():
             count = len(
@@ -150,9 +190,9 @@ class ProgrammaticChecker:
             )
         else:
             total = 0
-            for f in output_dir.rglob("*"):
-                if not (f.is_file()):
-                    continue
+            for f, scope_error in _scoped_files(target, output_dir):
+                if scope_error is not None:
+                    return scope_error
                 total += len(
                     f.read_text(encoding="utf-8", errors="replace").splitlines()
                 )
@@ -178,8 +218,9 @@ class ProgrammaticChecker:
                     f"Pattern '{pattern}' found in transcript (should be absent)",
                 )
             return AssertionVerdict.PASS, f"Pattern '{pattern}' not found in transcript"
-        filepath = params.get("path", "")
-        target = output_dir / filepath if filepath else output_dir
+        _, target, scope_error = _scoped_target(params, output_dir)
+        if scope_error is not None:
+            return scope_error
         if target.is_file():
             content = target.read_text(encoding="utf-8", errors="replace")
             if re.search(pattern, content):
@@ -189,9 +230,9 @@ class ProgrammaticChecker:
                 )
             return AssertionVerdict.PASS, f"Pattern '{pattern}' not found"
 
-        for f in output_dir.rglob("*"):
-            if not (f.is_file()):
-                continue
+        for f, scope_error in _scoped_files(target, output_dir):
+            if scope_error is not None:
+                return scope_error
             try:
                 content = f.read_text(encoding="utf-8", errors="replace")
                 if re.search(pattern, content):

@@ -92,6 +92,10 @@
 {"name": "无 SQL 注入", "type": "NOT_CONTAINS", "params": {"pattern": "DROP TABLE", "path": "output.json"}}
 ```
 
+显式 `path` 可以指定文件或目录，检查只覆盖该目标（目录递归），不存在的目标返回 FAIL。只有省略 `path` 时才扫描整个工作目录，`CONTAINS_PATTERN` 此时也可回退到 transcript；`scope:"transcript"` 始终只检查会话文本。
+
+文件型 CONTAINS_PATTERN、LINE_COUNT、NOT_CONTAINS 的 path 会归一化并限制在 output_dir 内；显式路径或扫描项经符号链接指向目录外时返回 ERROR，不读取外部文件。仍指向目录内部的 .. 路径可正常使用。
+
 ### LLM(TIER3,语义判,漂)
 
 | type | 判定 |
