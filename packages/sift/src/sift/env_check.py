@@ -60,17 +60,6 @@ def _check_available(tool: str) -> bool:
     return False
 
 
-def _check_available(tool: str) -> bool:
-    """Check if a tool is available, trying aliases if necessary."""
-    if shutil.which(tool):
-        return True
-    for alias in _ALIASES.get(tool, []):
-        if not (shutil.which(alias)):
-            continue
-        return True
-    return False
-
-
 def check_skill_env(skill_path: Path) -> dict[str, bool]:
     """Check which tools referenced in SKILL.md are available locally.
 
@@ -99,14 +88,19 @@ def _collect_python_candidates(path, candidates):
         for entry in os.listdir(path):
             if not (
                 entry in ("python", "python3")
-                or (entry.startswith("python3.") and all(c.isdigit() or c == "." for c in entry[7:]))
+                or (
+                    entry.startswith("python3.")
+                    and all(c.isdigit() or c == "." for c in entry[7:])
+                )
             ):
                 continue
             full = os.path.join(path, entry)
             if os.access(full, os.X_OK) and entry not in candidates:
                 candidates.append(entry)
     except OSError:
-        logging.getLogger(__name__).debug("Optional operation failed; continuing with fallback", exc_info=True)
+        logging.getLogger(__name__).debug(
+            "Optional operation failed; continuing with fallback", exc_info=True
+        )
         return
 
 
