@@ -18,11 +18,13 @@
 // 关键回归：旧实现 contextKey='main' 硬编码——子代理 input 被主线程游标吞掉、
 // roundIndex 串扰；本测试钉死两线程的文件隔离与各自独立的轮次号。
 
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterEach, beforeEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { resolveSession } from '../../src/session-resolver';
+import type { ProxyRecord } from '../../src/types';
 import { emit } from '../../src/codex-emitter.ts';
 import { sessionFilePath, sessionMetaPath } from '../../src/writer.ts';
 
@@ -146,5 +148,186 @@ describe('codex-emitter: 子代理 meta 派发关联', () => {
     const meta = JSON.parse(fs.readFileSync(sessionMetaPath(SID), 'utf-8'));
     expect(meta.x_lake.data.framework).toBe('codex');
     expect(meta.x_lake.data.protocol).toBe('responses');
+  });
+});
+
+describe('Bounded per-session Responses capture', () => {
+  let tempDir: string;
+  let previousDir: string | undefined;
+  let emit: typeof import('../../src/codex-emitter').emit;
+  let sessionFilePath: typeof import('../../src/writer').sessionFilePath;
+  let sessionMetaPath: typeof import('../../src/writer').sessionMetaPath;
+
+  beforeEach(async () => {
+    previousDir = process.env.CONTEXT_PROXY_DIR;
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cpx-codex-emitter-'));
+    process.env.CONTEXT_PROXY_DIR = tempDir;
+    vi.resetModules();
+    ({ emit } = await import('../../src/codex-emitter'));
+    ({ sessionFilePath, sessionMetaPath } = await import('../../src/writer'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+    if (previousDir === undefined) delete process.env.CONTEXT_PROXY_DIR;
+    else process.env.CONTEXT_PROXY_DIR = previousDir;
+  });
+
+  function user(text: string) {
+    return { type: 'message', role: 'user', content: [{ type: 'input_text', text }] };
+  }
+
+  function tool(callId: string, output: string) {
+    return { type: 'function_call_output', call_id: callId, output };
+  }
+
+  function record(sid: string, input: object[]): ProxyRecord {
+    const resolved = resolveSession('/v1/responses', name => name === 'x-session-id' ? sid : null, { input });
+    return {
+      ...resolved, receivedAt: 1700000000000,
+      completedAt: 1700000001000, latencyMs: 1000,
+      request: { path: '/v1/responses', model: 'fixture-model', body: { input } },
+      response: { status: 200, model: 'fixture-model', content: [{ type: 'text', text: 'fixture reply' }],
+        usage: { input_tokens: 1, output_tokens: 1 }, stop_reason: 'stop' },
+    } as ProxyRecord;
+  }
+
+  function rows(sid: string) {
+    return fs.readFileSync(sessionFilePath(sid), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  }
+
+  function messages(sid: string) {
+    return rows(sid).filter(row => row.type === 'user');
+  }
+
+  function rounds(sid: string) {
+    return rows(sid).filter(row => row.type === 'assistant').map(row => row.x_lake.data.roundIndex);
+  }
+
+  describe('codex-emitter session isolation with the actual JSONL writer', () => {
+    it('captures both first prompts and starts each session at round zero', () => {
+      emit(record('session-a', [user('first A')]));
+      emit(record('session-b', [user('first B')]));
+      expect(messages('session-a').map(row => row.message.content)).toEqual([[{ type: 'text', text: 'first A' }]]);
+      expect(messages('session-b').map(row => row.message.content)).toEqual([[{ type: 'text', text: 'first B' }]]);
+      expect(rounds('session-a')).toEqual([0]);
+      expect(rounds('session-b')).toEqual([0]);
+      for (const sid of ['session-a', 'session-b']) {
+        const meta = JSON.parse(fs.readFileSync(sessionMetaPath(sid), 'utf8'));
+        expect(meta.x_lake.data).toMatchObject({ sid, framework: 'codex', protocol: 'responses' });
+      }
+    });
+
+    it('keeps append deltas and tool results independent for interleaved unequal histories', () => {
+      const a = [user('A question'), tool('call-a', 'A tool result')];
+      const b = [user('B question')];
+      emit(record('interleaved-a', a));
+      emit(record('interleaved-b', b));
+      emit(record('interleaved-a', [...a, user('A follow-up')]));
+      emit(record('interleaved-b', [...b, tool('call-b', 'B tool result')]));
+      expect(messages('interleaved-a').map(row => row.message.content)).toEqual([
+        [{ type: 'text', text: 'A question' }],
+        [{ type: 'tool_result', tool_use_id: 'call-a', content: 'A tool result' }],
+        [{ type: 'text', text: 'A follow-up' }],
+      ]);
+      expect(messages('interleaved-b').map(row => row.message.content)).toEqual([
+        [{ type: 'text', text: 'B question' }],
+        [{ type: 'tool_result', tool_use_id: 'call-b', content: 'B tool result' }],
+      ]);
+      for (const sid of ['interleaved-a', 'interleaved-b']) {
+        expect(rounds(sid)).toEqual([0, 1]);
+        expect(rows(sid).every(row => row.source === 'codex-proxy')).toBe(true);
+        expect(rows(sid).map(row => [row.x_lake.schema, row.x_lake.version])).toEqual(
+          rows(sid).map(row => [row.type === 'assistant' ? 'cc-wire-round' : 'cc-wire-input', 1]));
+      }
+    });
+
+    it('preserves same-session append and replay deduplication', () => {
+      const first = user('single first');
+      const second = user('single follow-up');
+      emit(record('single', [first]));
+      emit(record('single', [first, second]));
+      emit(record('single', [first, second]));
+      expect(messages('single').map(row => row.message.content)).toEqual([
+        [{ type: 'text', text: 'single first' }], [{ type: 'text', text: 'single follow-up' }],
+      ]);
+      expect(messages('single').map(row => row.x_lake.data.roundIndex)).toEqual([0, 1]);
+      expect(rounds('single')).toEqual([0, 1, 2]);
+    });
+  });
+
+  describe('session-local dispatch registration and subagent metadata', () => {
+    it('does not route another session through an unrelated session dispatch', () => {
+      const task = 'Task registered only in the first session';
+      const parent = record('dispatch-owner', [user('Owner parent prompt')]);
+      parent.response.content = [{
+        type: 'tool_use', id: 'call-owner', name: 'spawn_agent', input: { message: task },
+      }];
+      emit(parent);
+      emit(record('independent-session', [user(task)]));
+      expect(messages('independent-session').map(row => row.message.content)).toEqual([
+        [{ type: 'text', text: task }],
+      ]);
+      expect(rounds('independent-session')).toEqual([0]);
+      expect(fs.existsSync(path.join(tempDir, 'independent-session', 'subagents'))).toBe(false);
+    });
+
+    it('writes metadata and starts at round zero for identical tasks in separate sessions', () => {
+      const task = 'Same subagent task in two unrelated sessions';
+      for (const sid of ['same-task-a', 'same-task-b']) {
+        const parent = record(sid, [user('Parent for ' + sid)]);
+        parent.response.content = [{
+          type: 'tool_use', id: 'call-' + sid, name: 'spawn_agent', input: { message: task },
+        }];
+        emit(parent);
+        emit(record(sid, [user(task)]));
+        const directory = path.join(tempDir, sid, 'subagents');
+        const files = fs.readdirSync(directory);
+        const metadata = files.filter(file => file.endsWith('.meta.json'));
+        const captures = files.filter(file => file.endsWith('.jsonl'));
+        expect(metadata).toHaveLength(1);
+        expect(captures).toHaveLength(1);
+        const meta = JSON.parse(fs.readFileSync(path.join(directory, metadata[0]), 'utf8'));
+        expect(meta.toolUseId).toBe('call-' + sid);
+        const rows = fs.readFileSync(path.join(directory, captures[0]), 'utf8')
+          .trim().split('\n').map(line => JSON.parse(line));
+        expect(rows.filter(row => row.type === 'assistant')
+          .map(row => row.x_lake.data.roundIndex)).toEqual([0]);
+        expect(rows.map(row => [row.x_lake.schema, row.x_lake.version])).toEqual(
+          rows.map(row => [row.type === 'assistant' ? 'cc-wire-round' : 'cc-wire-input', 1]));
+      }
+    });
+  });
+
+
+  describe('bounded recent-session capture state with the actual writer', () => {
+    it('keeps recent state, recreates evicted state/metadata and preserves existing captures', () => {
+      const first = 'lru-recent-first';
+      emit(record(first, [user('recent prompt')]));
+      const otherSids = Array.from({ length: 127 }, (_, index) => 'lru-other-' + index);
+      for (const sid of otherSids) emit(record(sid, [user('prompt ' + sid)]));
+      const evicted = otherSids[0];
+      fs.utimesSync(sessionMetaPath(evicted), new Date(0), new Date(0));
+
+      emit(record(first, [user('recent prompt')]));
+      emit(record('lru-overflow', [user('overflow prompt')]));
+      emit(record(first, [user('recent prompt')]));
+      expect(messages(first)).toHaveLength(1);
+      expect(rounds(first)).toEqual([0, 1, 2]);
+
+      emit(record(evicted, [user('prompt ' + evicted)]));
+      expect(messages(evicted).map(row => row.message.content)).toEqual([
+        [{ type: 'text', text: 'prompt ' + evicted }],
+        [{ type: 'text', text: 'prompt ' + evicted }],
+      ]);
+      expect(rounds(evicted)).toEqual([0, 0]);
+      expect(fs.statSync(sessionMetaPath(evicted)).mtimeMs).toBeGreaterThan(0);
+      const meta = JSON.parse(fs.readFileSync(sessionMetaPath(evicted), 'utf8'));
+      expect(meta.x_lake.data).toMatchObject({ sid: evicted, framework: 'codex', protocol: 'responses' });
+      for (const sid of [first, ...otherSids, 'lru-overflow']) {
+        expect(fs.existsSync(sessionFilePath(sid))).toBe(true);
+        expect(fs.existsSync(sessionMetaPath(sid))).toBe(true);
+      }
+    });
   });
 });

@@ -107,8 +107,8 @@ function xLake<T extends Record<string, unknown>>(schema: string, data: T) {
 }
 
 // ── Thread model state ────────────────────────────────────────────────────
-// All maps are per-proxy-process; sid keys the outer file layout, contextKey
-// keys the thread state. A cpx proxy process serves exactly one session.
+// Capture state is scoped by sid first; contextKey then selects the main or
+// subagent thread within that session.
 interface ThreadContext {
   /** input items already emitted for this thread (positional cursor) */
   inputCursor: number;
@@ -119,7 +119,6 @@ interface ThreadContext {
   /** content-hash multiset of the current input state (resync baseline) */
   seen: Map<string, number>;
 }
-const contexts = new Map<string, ThreadContext>();
 interface SubagentDispatch {
   subId: string;
   /** spawn_agent tool_use id (= the call_id its function_call_output echoes) */
@@ -127,10 +126,28 @@ interface SubagentDispatch {
   agentId: string | null;
   nickname: string | null;
 }
-const dispatchByTask = new Map<string, SubagentDispatch>();
-const taskByCallId = new Map<string, string>();
-const subMetaWritten = new Set<string>();
+interface SessionCaptureState {
+  contexts: Map<string, ThreadContext>;
+  dispatchByTask: Map<string, SubagentDispatch>;
+  taskByCallId: Map<string, string>;
+  subMetaWritten: Set<string>;
+}
+const sessionStates = new Map<string, SessionCaptureState>();
 const sessionMetaWritten = new Set<string>();
+
+const MAX_SESSION_STATES = 128;
+
+function rememberSessionState(sid: string, state: SessionCaptureState): void {
+  sessionStates.delete(sid);
+  sessionStates.set(sid, state);
+  if (sessionStates.size > MAX_SESSION_STATES) {
+    const oldest = sessionStates.keys().next().value;
+    if (oldest !== undefined) {
+      sessionStates.delete(oldest);
+      sessionMetaWritten.delete(oldest);
+    }
+  }
+}
 
 function subIdFor(task: string): string {
   return 'sub-' + crypto.createHash('md5').update(task).digest('hex').slice(0, 12);
@@ -320,6 +337,17 @@ export function emit(rec: ProxyRecord): void {
   if (!body?.input) return;
 
   const sid = rec.sid;
+  let state = sessionStates.get(sid);
+  if (!state) {
+    state = {
+      contexts: new Map<string, ThreadContext>(),
+      dispatchByTask: new Map<string, SubagentDispatch>(),
+      taskByCallId: new Map<string, string>(),
+      subMetaWritten: new Set<string>(),
+    };
+  }
+  rememberSessionState(sid, state);
+  const { contexts, dispatchByTask, taskByCallId, subMetaWritten } = state;
   const items = body.input;
   const contentBlocks = Array.isArray(rec.response.content) ? rec.response.content as AnthropicContentBlock[] : [];
   const systemPrompt = systemPromptOf(body);
