@@ -405,7 +405,9 @@ class ProgrammaticChecker:
         files = self._read_all_files(output_dir, include)
         if not files:
             return AssertionVerdict.PASS, "No files to check"
-        import_re = re.compile(r"""import\s+.*\s+from\s+['"](\.[^'"]+)['"]""")
+        import_re = re.compile(
+            r"""^\s*import\s+(?:[^;'"]*?\bfrom\s+)?['"](\.[^'"]+)['"]""", re.MULTILINE
+        )
         broken: list[str] = []
         _find_broken_imports(files, import_re, broken)
         if broken:
@@ -450,9 +452,116 @@ class ProgrammaticChecker:
         return (AssertionVerdict.PASS if passed else AssertionVerdict.FAIL), evidence
 
 
+def _js_non_code_mask(content: str) -> bytearray:
+    """Mark comments and literals without removing import specifier strings."""
+    mask = bytearray(len(content))
+    index = 0
+    while index < len(content):
+        end = min(len(content), _js_non_code_end(content, index))
+        if end > index + 1:
+            mask[index:end] = b"\x01" * (end - index)
+        index = end
+    return mask
+
+
+def _js_non_code_end(content: str, start: int) -> int:
+    if content.startswith("//", start):
+        end = content.find("\n", start + 2)
+        return len(content) if end < 0 else end
+    if content.startswith("/*", start):
+        end = content.find("*/", start + 2)
+        return len(content) if end < 0 else end + 2
+    if content[start] in ("'", '"'):
+        return _js_quoted_end(content, start)
+    if content[start] == "`":
+        return _js_template_end(content, start)
+    if content[start] == "/":
+        return _js_regex_end(content, start)
+    return start + 1
+
+
+def _js_quoted_end(content: str, start: int) -> int:
+    quote = content[start]
+    index = start + 1
+    while index < len(content):
+        char = content[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char == quote:
+            return index + 1
+        if char in "\r\n":
+            return index
+        index += 1
+    return len(content)
+
+
+def _js_regex_end(content: str, start: int) -> int:
+    index = start + 1
+    character_class = False
+    while index < len(content):
+        char = content[index]
+        if char in "\r\n":
+            return start + 1
+        if char == "\\":
+            index += 2
+            continue
+        if char == "[":
+            character_class = True
+        elif char == "]":
+            character_class = False
+        elif char == "/" and not character_class:
+            return index + 1
+        index += 1
+    return start + 1
+
+
+def _js_template_end(content: str, start: int) -> int:
+    stack = [-1]
+    index = start + 1
+    while index < len(content) and stack:
+        if stack[-1] < 0:
+            index = _js_template_text_next(content, index, stack)
+        else:
+            index = _js_template_expression_next(content, index, stack)
+    return index
+
+
+def _js_template_text_next(content: str, index: int, stack: list[int]) -> int:
+    if content[index] == "\\":
+        return index + 2
+    if content[index] == "`":
+        stack.pop()
+    elif content.startswith("${", index):
+        stack.append(1)
+        return index + 2
+    return index + 1
+
+
+def _js_template_expression_next(content: str, index: int, stack: list[int]) -> int:
+    char = content[index]
+    if char == "`":
+        stack.append(-1)
+    elif char in ("'", '"'):
+        return _js_quoted_end(content, index)
+    elif char == "/":
+        return _js_non_code_end(content, index)
+    elif char == "{":
+        stack[-1] += 1
+    elif char == "}":
+        stack[-1] -= 1
+        if stack[-1] == 0:
+            stack.pop()
+    return index + 1
+
+
 def _find_broken_imports(files, import_re, broken):
     for filepath, content in files.items():
+        non_code = _js_non_code_mask(content)
         for m in import_re.finditer(content):
+            keyword = m.start() + m.group().find("import")
+            if non_code[keyword]:
+                continue
             _check_relative_import(m, filepath, broken)
 
 
