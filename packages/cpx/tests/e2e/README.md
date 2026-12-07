@@ -80,7 +80,7 @@ harness/
   与注入契约无关的识别机制）+ body 血缘路由 + descriptor 事件 → meta
 
 **provider 隧道**
-- `cpx-opencode-wire.e2e.test.ts` — opencode 全链路（注入反解 → /<pid>/ 前缀
+- `cpx-opencode-wire.e2e.test.ts` — opencode 全链路（注入反解 → `/<pid>/` 前缀
   隧道 → 剥前缀直达上游 → 捕获）；cannbot UA 分流（协议≠框架）
 
 **韧性与边界**

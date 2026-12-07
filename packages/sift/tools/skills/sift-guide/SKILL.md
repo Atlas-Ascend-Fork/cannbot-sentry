@@ -160,7 +160,7 @@ sift init /path/to/skill --no-generate-prompts            # 不调 LLM，走模�
 | `--generate-prompts` / `--no-generate-prompts` | 开 | 是否用 LLM 生成 L1 eval |
 | `--num-evals` | 无 | 最多生成的 eval 数 |
 | `--from-transcript` | 无 | 从真实 session 挖 eval（加料 SKILL.md，非替代） |
-| `--kind` | (无) | `skill`|`agent`：只挖本 skill/agent 被调用/被 dispatch 期间段（同 audit --kind）；不传 + 检测到多 skill → 警告 |
+| `--kind` | (无) | `skill`\|`agent`：只挖本 skill/agent 被调用/被 dispatch 期间段（同 audit --kind）；不传 + 检测到多 skill → 警告 |
 | `--model` | 默认 | LLM 模型 |
 | `--timeout` | 600 | LLM 调用超时秒数（mining 是单次大 prompt；撞超时 → degraded fallback） |
 
@@ -296,7 +296,7 @@ sift audit /path/to/skill/ --transcript opencode-session.json
 | 参数 | 默认 | 说明 |
 |---|---|---|
 | `--transcript` | **必填** | 真实会话 transcript（cc `.jsonl` 或 opencode session `.json`，按格式自动分派；**可重复**，多 transcript 聚合） |
-| `--kind` | (无) | `skill`|`agent`|`root`：切本 skill/agent 被调用/被 dispatch / 主 agent 作用域段（`skill` 按 `Skill` 调用切；`agent` 按 `agent` 归属切；`root` 切顶层主 agent 作用域——cc `parent_tool_use_id` 为空 / opencode `session.info.agent`，target 名忽略；opencode 单锚点按 per-message `agent` 切） |
+| `--kind` | (无) | `skill`\|`agent`\|`root`：切本 skill/agent 被调用/被 dispatch / 主 agent 作用域段（`skill` 按 `Skill` 调用切；`agent` 按 `agent` 归属切；`root` 切顶层主 agent 作用域——cc `parent_tool_use_id` 为空 / opencode `session.info.agent`，target 名忽略；opencode 单锚点按 per-message `agent` 切） |
 | `--output` / `-o` | ./output | 输出目录 |
 | `--model` | 默认 | 语义判定 LLM |
 | `--format` | table | table / json |
