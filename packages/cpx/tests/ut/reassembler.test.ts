@@ -1,3 +1,4 @@
+import type { Protocol } from '../../src/types.ts';
 // Copyright (c) 2025-2026 Huawei Technologies Co., Ltd.
 // This program is free software, you can redistribute it and/or modify it under the terms and conditions of
 // CANN Open Software License Agreement Version 2.0 (the "License").
@@ -489,4 +490,109 @@ describe.each([1, 7, 10000])('Responses JSON/SSE message text parity, chunk widt
     expect(nonstreaming.usage).toEqual(streaming.usage);
     expect(nonstreaming.usage).toMatchObject({ input_tokens: 3, output_tokens: 4 });
   });
+});
+
+describe('Complete SSE event framing', () => {
+  const TEXT = '中文 café 😀 completed';
+  const protocols: Protocol[] = ['anthropic', 'openai', 'responses'];
+
+  function events(protocol: Protocol): object[] {
+    if (protocol === 'anthropic') return [
+      { type: 'message_start', message: { model: 'fixture-model', usage: { input_tokens: 9 } } },
+      { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: TEXT } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 4 } },
+    ];
+    if (protocol === 'openai') return [
+      { model: 'fixture-model', choices: [{ delta: { content: TEXT }, finish_reason: null }] },
+      { choices: [{ delta: {}, finish_reason: 'stop' }] },
+      { usage: { prompt_tokens: 9, completion_tokens: 4 } },
+    ];
+    return [
+      { type: 'response.created', response: { model: 'fixture-model' } },
+      { type: 'response.output_item.added', output_index: 0, item: { type: 'message', role: 'assistant' } },
+      { type: 'response.output_text.delta', output_index: 0, delta: TEXT },
+      { type: 'response.completed', response: { model: 'fixture-model', status: 'completed', usage: { input_tokens: 9, output_tokens: 4 } } },
+    ];
+  }
+
+  function frame(event: object, newline: string, pretty: boolean): string {
+    const lines = JSON.stringify(event, null, pretty ? 2 : undefined).split('\n');
+    return [': keepalive', 'event: fixture', 'id: 17', 'retry: 1000',
+      ...lines.map((line, index) => index % 2 ? `data:${line}` : `data: ${line}`),
+      '', '',
+    ].join(newline);
+  }
+
+  function feedBytes(protocol: Protocol, wire: string, width: number) {
+    const r = createReassembler(protocol);
+    const decoder = new TextDecoder();
+    const bytes = Buffer.from(wire, 'utf8');
+    for (let offset = 0; offset < bytes.length; offset += width) {
+      r.feed(decoder.decode(bytes.subarray(offset, offset + width), { stream: true }));
+    }
+    r.feed(decoder.decode());
+    return r;
+  }
+
+  for (const protocol of protocols) {
+    describe(`SSE event framing for ${protocol}`, () => {
+      for (const newline of ['\n', '\r\n', '\r']) {
+        for (const pretty of [false, true]) {
+          for (const width of [1, 7, 4096]) {
+            it(`preserves ${pretty ? 'multiline' : 'compact'} data with ${JSON.stringify(newline)}, byte width ${width}`, () => {
+              const wire = events(protocol).map(e => frame(e, newline, pretty)).join('')
+                + `data: [DONE]${newline}${newline}`;
+              const result = feedBytes(protocol, wire, width).result();
+              expect(result.model).toBe('fixture-model');
+              expect(result.content).toEqual([{ type: 'text', text: TEXT }]);
+              expect(result.usage?.input_tokens).toBe(9);
+              expect(result.usage?.output_tokens).toBe(4);
+              expect(result.stop_reason).toBe(protocol === 'anthropic' ? 'end_turn' : protocol === 'openai' ? 'stop' : 'completed');
+              expect(result.firstTokenAt).toBeTypeOf('number');
+            });
+          }
+        }
+      }
+
+      it('ignores one leading BOM in direct decoded-text feeds', () => {
+        const r = createReassembler(protocol);
+        r.feed('');
+        r.feed('\uFEFF');
+        r.feed(`data: ${JSON.stringify(events(protocol)[0])}\n\n`);
+        expect(r.result().model).toBe('fixture-model');
+      });
+
+      it('does not apply complete JSON until the event blank line arrives', () => {
+        const r = createReassembler(protocol);
+        const first = events(protocol)[0];
+        r.feed(`data: ${JSON.stringify(first)}\n`);
+        expect(r.result().model).toBeNull();
+        r.feed('\n');
+        expect(r.result().model).toBe('fixture-model');
+      });
+
+      it('does not capture a final event truncated before its blank line', () => {
+        const list = events(protocol);
+        const wire = list.slice(0, -1).map(e => frame(e, '\n', false)).join('')
+          + `data: ${JSON.stringify(list.at(-1))}\n`;
+        const result = feedBytes(protocol, wire, 7).result();
+        expect(result.content).toEqual([{ type: 'text', text: TEXT }]);
+        expect(result.stop_reason).toBe(protocol === 'openai' ? 'stop' : null);
+        expect(result.usage?.output_tokens).not.toBe(4);
+      });
+
+      it('ignores invalid joined JSON and recovers at the next event boundary', () => {
+        const bad = events(protocol)[0];
+        const invalid = `data: ${JSON.stringify(bad)}\ndata: ${JSON.stringify(bad)}\n\n`;
+        const r = createReassembler(protocol);
+        r.feed(invalid);
+        expect(r.result().model).toBeNull();
+        r.feed(events(protocol).map(e => frame(e, '\n', true)).join(''));
+        expect(r.result().content).toEqual([{ type: 'text', text: TEXT }]);
+        expect(r.result().model).toBe('fixture-model');
+      });
+    });
+  }
 });

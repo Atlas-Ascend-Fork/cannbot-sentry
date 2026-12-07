@@ -29,6 +29,60 @@ export function createReassembler(protocol: Protocol): Reassembler {
   return new OpenAIReassembler();
 }
 
+// SSE data belongs to an event terminated by an empty line, not to each line.
+// Framing is strict: consecutive JSON data lines without a blank separator form
+// one invalid event and are dropped instead of being parsed as separate events.
+class SseJsonParser {
+  private line = '';
+  private data: string[] = [];
+  private skipLf = false;
+  private atStart = true;
+
+  constructor(private readonly onEvent: (event: Record<string, unknown>) => void) {}
+
+  feed(chunk: string): void {
+    if (!chunk) return;
+    let start = 0;
+    if (this.atStart) {
+      this.atStart = false;
+      if (chunk.startsWith('\uFEFF')) start = 1;
+    }
+    if (this.skipLf && chunk[start] === '\n') start += 1;
+    this.skipLf = false;
+    const endings = /\r\n|\r|\n/g;
+    endings.lastIndex = start;
+    let match: RegExpExecArray | null;
+    while ((match = endings.exec(chunk)) !== null) {
+      this.line += chunk.slice(start, match.index);
+      this.processLine(this.line);
+      this.line = '';
+      start = match.index + match[0].length;
+    }
+    this.line += chunk.slice(start);
+    this.skipLf = chunk.endsWith('\r');
+  }
+
+  private processLine(line: string): void {
+    if (line === '') {
+      const data = this.data.join('\n');
+      this.data = [];
+      if (!data || data.trim() === '[DONE]') return;
+      let event: Record<string, unknown>;
+      try { event = JSON.parse(data); } catch { return; }
+      if (typeof event !== 'object' || event === null || Array.isArray(event)) return;
+      this.onEvent(event);
+      return;
+    }
+    if (line.startsWith(':')) return;
+    const colon = line.indexOf(':');
+    const field = colon < 0 ? line : line.slice(0, colon);
+    if (field !== 'data') return;
+    let value = colon < 0 ? '' : line.slice(colon + 1);
+    if (value.startsWith(' ')) value = value.slice(1);
+    this.data.push(value);
+  }
+}
+
 interface AnthropicBlockState {
   type: string;
   text?: string;
@@ -46,31 +100,11 @@ class AnthropicReassembler implements Reassembler {
   private model: string | null = null;
   private stopReason: string | null = null;
   private usage: AnthropicUsage = {};
-  private buffer = '';
+  private readonly sse = new SseJsonParser(event => this.handleEvent(event));
   private firstTokenAt: number | null = null;
 
   feed(chunk: string): void {
-    this.buffer += chunk;
-    let idx: number;
-    while ((idx = this.buffer.indexOf('\n')) >= 0) {
-      const line = this.buffer.slice(0, idx).replace(/\r$/, '');
-      this.buffer = this.buffer.slice(idx + 1);
-      this.processLine(line);
-    }
-  }
-
-  private processLine(line: string): void {
-    if (!line.startsWith('data:')) return;
-    const data = line.slice(5).trim();
-    if (!data || data === '[DONE]') return;
-    let event: Record<string, unknown>;
-    try {
-      event = JSON.parse(data);
-    } catch {
-      return;
-    }
-    if (typeof event !== 'object' || event === null || Array.isArray(event)) return;
-    this.handleEvent(event);
+    this.sse.feed(chunk);
   }
 
   private handleEvent(e: Record<string, unknown>): void {
@@ -186,30 +220,14 @@ class OpenAIReassembler implements Reassembler {
   private reasoning = '';
   private toolCalls: { id: string; name: string; args: string }[] = [];
   private usage: AnthropicUsage | null = null;
-  private buffer = '';
+  private readonly sse = new SseJsonParser(event => this.handleEvent(event));
   private firstTokenAt: number | null = null;
 
   feed(chunk: string): void {
-    this.buffer += chunk;
-    let idx: number;
-    while ((idx = this.buffer.indexOf('\n')) >= 0) {
-      const line = this.buffer.slice(0, idx).replace(/\r$/, '');
-      this.buffer = this.buffer.slice(idx + 1);
-      this.processLine(line);
-    }
+    this.sse.feed(chunk);
   }
 
-  private processLine(line: string): void {
-    if (!line.startsWith('data:')) return;
-    const data = line.slice(5).trim();
-    if (!data || data === '[DONE]') return;
-    let event: Record<string, unknown>;
-    try {
-      event = JSON.parse(data);
-    } catch {
-      return;
-    }
-    if (typeof event !== 'object' || event === null || Array.isArray(event)) return;
+  private handleEvent(event: Record<string, unknown>): void {
     if (typeof event.model === 'string') this.model = event.model;
     const choices = event.choices as Array<Record<string, unknown>> | undefined;
     if (choices && choices.length > 0) {
@@ -304,26 +322,10 @@ class ResponsesApiReassembler implements Reassembler {
     id?: string;
     input?: Record<string, unknown>;
   }>();
-  private buffer = '';
+  private readonly sse = new SseJsonParser(event => this.handleEvent(event));
 
   feed(chunk: string): void {
-    this.buffer += chunk;
-    let idx: number;
-    while ((idx = this.buffer.indexOf('\n')) >= 0) {
-      const line = this.buffer.slice(0, idx).replace(/\r$/, '');
-      this.buffer = this.buffer.slice(idx + 1);
-      this.processLine(line);
-    }
-  }
-
-  private processLine(line: string): void {
-    if (!line.startsWith('data:')) return;
-    const data = line.slice(5).trim();
-    if (!data || data === '[DONE]') return;
-    let event: Record<string, unknown>;
-    try { event = JSON.parse(data); } catch { return; }
-    if (typeof event !== 'object' || event === null || Array.isArray(event)) return;
-    this.handleEvent(event);
+    this.sse.feed(chunk);
   }
 
   private handleEvent(e: Record<string, unknown>): void {
