@@ -1,5 +1,5 @@
 // Copyright (c) 2025-2026 Huawei Technologies Co., Ltd.
-// This program is free software: you can redistribute it and/or modify it under the terms and conditions of
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
 // CANN Open Software License Agreement Version 2.0 (the "License").
 // Please refer to the License for details. You may not use this file except in compliance with the License.
 // THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
@@ -72,4 +72,11 @@ export function checkImportablePath(candidate: string): ImportPathDecision {
     if (isPathInside(canonicalizePath(root), target)) return { ok: true };
   }
   return { ok: false, roots: roots.map(r => path.resolve(r)) };
+}
+
+/** 应用数据根：CONTEXT_INSIGHT_HOME 优先，缺省 ~/.context-insight。run 清单、评分数据、
+ *  lake、proxy 全锚在这一个根上（多份数据目录 / 多实例互不串台）。无依赖的叶子模块——
+ *  评分与日志模块经相对路径引它，lake 的测试子进程没有 @/ 别名也加载得了。 */
+export function insightDataHome(): string {
+  return path.resolve(expandHome(process.env.CONTEXT_INSIGHT_HOME ?? '~/.context-insight'));
 }

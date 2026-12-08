@@ -12,7 +12,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { expandHome } from '@/lib/ingest/import-paths';
+import { insightDataHome } from '@/lib/ingest/import-paths';
 import { buildIndex, parseManifest, type RunIndex } from './reader';
 import { buildViewModel } from './view-model';
 import type { RunManifest } from './model';
@@ -30,7 +30,7 @@ export interface RunImportMeta {
       total: number;
       imported: number;      // 本次新导入
       existing: number;      // 已存在幂等跳过
-      missingFile: number;   // 目录里没有可导入的 jsonl
+      missingFile: number;   // 目录里没有可导入的 jsonl 正文
       failed: number;
     };
     failures: { sid: string; error: string }[];
@@ -70,10 +70,8 @@ export interface RunListItem {
 const MANIFEST_FILE = 'manifest.json';
 const META_FILE = 'import.json';
 
-/** 数据主目录（与 lake-config/proxy 同源锚定：CONTEXT_INSIGHT_HOME 优先）。 */
-export function insightDataHome(): string {
-  return path.resolve(expandHome(process.env.CONTEXT_INSIGHT_HOME ?? '~/.context-insight'));
-}
+/** 数据主目录（与 lake-config/proxy 同源锚定：CONTEXT_INSIGHT_HOME 优先）；定义在 import-paths */
+export { insightDataHome };
 
 export function runsRoot(): string {
   return path.join(insightDataHome(), 'runs');

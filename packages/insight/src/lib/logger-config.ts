@@ -3,7 +3,7 @@
 // CANN Open Software License Agreement Version 2.0 (the "License").
 // Please refer to the License for details. You may not use this file except in compliance with the License.
 // THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
-// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
 // 运行日志服务端配置（enabled/level/file）：~/.context-insight/logger-config.json
@@ -14,7 +14,7 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { CONTEXT_HOME } from './scoring/core/store';
+import { insightDataHome } from './ingest/import-paths';
 
 export type LoggerLevel = 'debug' | 'info' | 'warn' | 'error';
 
@@ -43,7 +43,7 @@ export function normalizeLoggerLevel(v: unknown): LoggerLevel | null {
 
 export function loggerConfigPath(): string {
   // || + trim：显式空串回默认（?? 会得到路径 '' → dirname('.') + rename ENOENT 500）
-  return process.env.CONTEXT_LOG_CONFIG?.trim() || path.join(CONTEXT_HOME, 'logger-config.json');
+  return process.env.CONTEXT_LOG_CONFIG?.trim() || path.join(insightDataHome(), 'logger-config.json');
 }
 
 // 布尔/级别字段宽松回填默认（缺 stdout 的存量文件按开读，不整份判废）；

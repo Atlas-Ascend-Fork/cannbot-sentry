@@ -19,17 +19,22 @@ import { describe, it, expect, afterAll } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import Database from 'better-sqlite3';
 import { PrismaClient } from '@prisma/client';
 import { parseManifest, buildIndex } from '@/lib/run/reader';
 import {
   runImportJob,
   validateBundleDir,
-  enumerateBundleSessions,
   orderSessionsByManifest,
   type ImportJobState,
 } from '@/lib/run/import-service';
+import { enumerateBundleSessions, resolveSessionPayload } from '@/lib/run/bundle-payload';
+import { materializeV1Fixture } from '../helpers/materialize-v1-fixture';
+import { exportSession } from '@/lib/ingest/export-service';
+import { exportSessionToClaudeJsonl } from '@/lib/lake/export';
+import { importSession } from '@/lib/ingest/data-service';
 import { readRun } from '@/lib/run/run-store';
-import { excludedSessionIds, deleteOwnedSessionRows } from '@/lib/run/session-scope';
+import { resolveSessionIsolation, deleteOwnedSessionRows } from '@/lib/run/session-scope';
 import { listSubagentSessions } from '@/lib/ingest/adapters/claude-jsonl';
 
 const BUNDLE = path.resolve(__dirname, './data/run/mini-bundle');
@@ -157,12 +162,14 @@ describe('validateBundleDir：入口校验', () => {
 });
 
 describe('会话枚举与排序（lake 双记录布局）', () => {
-  it('枚举 <sid>.native 目录并按 sid 定位 jsonl', () => {
+  it('枚举 <sid>.native 目录并按 sid 定位 jsonl 正文', () => {
     const entries = enumerateBundleSessions(path.join(BUNDLE, 'sessions'));
     expect(entries.map(e => e.sid).sort()).toEqual([...MINI_SIDS].sort());
-    expect(entries.find(e => e.sid === 'ses_mini_a')!.jsonlPath).toBe(
-      path.join(BUNDLE, 'sessions/ses_mini_a.native/ses_mini_a.jsonl'),
-    );
+    expect(entries.find(e => e.sid === 'ses_mini_a')!.payload).toEqual({
+      path: path.join(BUNDLE, 'sessions/ses_mini_a.native/ses_mini_a.jsonl'),
+      format: 'jsonl',
+      sourceType: 'claude-jsonl',
+    });
   });
 
   it('manifest 引用优先 + 未引用殿后 + 包内缺失清单', () => {
@@ -232,7 +239,7 @@ describe('runImportJob：全量导入端到端（test.db）', () => {
     expect(stored.meta?.data.sessions).toMatchObject({ total: 4, imported: 0, existing: 4 });
   });
 
-  it('会话目录存在但无 jsonl：missingFile 计数 + sid 收进 warnings（可定位缺正文会话）', async () => {
+  it('会话目录存在但无正文文件：missingFile 计数 + sid 收进 warnings（可定位缺正文会话）', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'insight-missingfile-bundle-'));
     try {
       fs.mkdirSync(path.join(dir, 'sessions', 'ses_empty.native'), { recursive: true });
@@ -266,7 +273,7 @@ describe('runImportJob：全量导入端到端（test.db）', () => {
       expect(state.imported).toBe(0);
       expect(state.failed).toBe(0);
       // 缺正文的 sid 必须可定位（对照 missingOnDisk 的 warning 行为）
-      expect(state.warnings.some(w => w.includes('ses_empty') && w.includes('无 jsonl'))).toBe(true);
+      expect(state.warnings.some(w => w.includes('ses_empty') && w.includes('无可导入正文'))).toBe(true);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -353,7 +360,8 @@ describe('Sessions 域隔离（ownedSessions sidecar，用户决策：run 会话
       data: { taskId: 'ses_mini_a', framework: 'custom-fw', sourcePath: '/home/user/own.jsonl' },
     });
     try {
-      const excluded = await excludedSessionIds(prisma, TMP_ROOT);
+      const isolation = await resolveSessionIsolation(prisma, TMP_ROOT);
+      const excluded = isolation?.rowIds ?? [];
       const rows = await prisma.session.findMany({
         where: { taskId: { in: ['ses_mini_a', 'ses_mini_b', 'ses_mini_c', 'ses_mini_unref'] } },
         select: { id: true, taskId: true, framework: true },
@@ -363,6 +371,9 @@ describe('Sessions 域隔离（ownedSessions sidecar，用户决策：run 会话
       for (const id of runOwnedIds) expect(excluded).toContain(id);
       expect(excluded).not.toContain(own.id);
       expect(excluded).toHaveLength(4);
+      // 隔离片段可直接并入 Session 查询（本用例库内 run 行 < 分片阈值，单片段）
+      expect(isolation?.size).toBe(4);
+      expect(await prisma.session.count({ where: isolation!.where })).toBe(await prisma.session.count() - 4);
     } finally {
       await prisma.session.delete({ where: { id: own.id } }).catch(() => {});
     }
@@ -376,7 +387,7 @@ describe('Sessions 域隔离（ownedSessions sidecar，用户决策：run 会话
       const stored = readRun('minidemo01', TMP_ROOT)!;
       const owned = stored.meta!.data.ownedSessions!;
       expect(owned.length).toBe(4);
-      const deleted = await deleteOwnedSessionRows(prisma, TMP_ROOT, owned);
+      const deleted = await deleteOwnedSessionRows(prisma, owned);
       expect(deleted).toBe(4);
       const remaining = await prisma.session.findMany({
         where: { taskId: { in: MINI_SIDS } },
@@ -506,5 +517,149 @@ describe('bundle 子代理发现（会话目录布局：subagents/ 与主 jsonl 
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// ── 会话正文只收 jsonl ──────────────────────────────────────────────────────
+// 以数据库落盘的会话（opencode）不把库文件放进 bundle：先导入 insight，再导出成
+// jsonl（lake/export.ts，与上传数据仓是同一份导出）放进 sessions/<sid>.native/。
+// 数据流：opencode 库 → importSession(opencode-db) → exportSessionToClaudeJsonl
+// → bundle 目录 → runImportJob → test.db 断言（会话行 / 轮次 / 工具调用 / 工作目录）。
+describe('会话正文只收 jsonl（opencode 会话先导入、再导出）', () => {
+  const SAMPLE_MAIN_SID = 'ses_2051a32a4ffevX0jGBWVDDEqCk';
+  const OC_SID = 'ses_ocbundle01main';
+  const WORK_DIR = '/work/opencode-session-dir';
+  const ROOT = fs.mkdtempSync(path.join(TMP_ROOT, 'jsonl-payload-'));
+  const SRC_DB = materializeV1Fixture('run-bundle', {
+    replaceSid: { from: SAMPLE_MAIN_SID, to: OC_SID },
+  });
+
+  function writeManifest(dir: string, runId: string, members: unknown[]): void {
+    fs.writeFileSync(
+      path.join(dir, 'workflow.json'),
+      JSON.stringify({
+        schema: 'workflow-bundle', version: 1, id: runId, kind: 'workflow', name: runId,
+        startedAt: null, finishedAt: null,
+        data: { exportDataComplete: true, members, relations: [] },
+      }),
+    );
+    writeBundleSchema(dir);
+  }
+
+  function sessionMember(id: string, sid: string): Record<string, unknown> {
+    return {
+      id, kind: 'session', name: id, startedAt: null, finishedAt: null,
+      sessionId: sid, location: `sessions/${sid}.native`,
+      nodeId: 'n1', generation: 0, attempt: 1, executionState: 'finished',
+      annotation: { role: 'execute' },
+    };
+  }
+
+  type SessionView = {
+    taskId: string; framework: string; directory: string | null; totalTokens: number; totalToolCallCount: number;
+    turns: Array<{ turnIndex: number; role: string; content: string | null; inputTokens: number; outputTokens: number; reasoningTokens: number; cacheReadTokens: number; toolCalls: Array<{ toolName: string; argsJson: string | null; resultJson: string | null }> }>;
+  };
+  async function readView(): Promise<SessionView | null> {
+    const row = await prisma.session.findFirst({
+      where: { taskId: OC_SID, framework: 'opencode' },
+      select: {
+        taskId: true, framework: true, directory: true, totalTokens: true, totalToolCallCount: true,
+        turns: { orderBy: { turnIndex: 'asc' }, select: { turnIndex: true, role: true, content: true, inputTokens: true, outputTokens: true, reasoningTokens: true, cacheReadTokens: true, toolCalls: { select: { toolName: true, argsJson: true, resultJson: true } } } },
+      },
+    });
+    return row as unknown as SessionView | null;
+  }
+
+  afterAll(async () => {
+    await prisma.session.deleteMany({ where: { taskId: { in: [OC_SID] } } }).catch(() => { /* ignore */ });
+    fs.rmSync(path.dirname(SRC_DB), { recursive: true, force: true });
+  });
+
+  it('枚举：会话目录里的数据库文件不是正文（<sid>.db、context_session_*.db 都不认领）', () => {
+    const bundle = fs.mkdtempSync(path.join(ROOT, 'enum-'));
+    const dir = path.join(bundle, 'sessions', `${OC_SID}.native`);
+    fs.mkdirSync(dir, { recursive: true });
+    const db = new Database(path.join(dir, `${OC_SID}.db`));
+    db.exec('CREATE TABLE session (id text PRIMARY KEY, directory text)');
+    db.close();
+    fs.copyFileSync(path.join(dir, `${OC_SID}.db`), path.join(dir, `context_session_${OC_SID}.db`));
+    expect(resolveSessionPayload(dir, OC_SID)).toBeNull();
+    expect(enumerateBundleSessions(path.join(bundle, 'sessions'))).toEqual([
+      { sid: OC_SID, dir, payload: null },
+    ]);
+
+    fs.writeFileSync(path.join(dir, `${OC_SID}.jsonl.gz`), 'x');
+    expect(resolveSessionPayload(dir, OC_SID)).toEqual({
+      path: path.join(dir, `${OC_SID}.jsonl.gz`), format: 'jsonl', sourceType: 'claude-jsonl',
+    });
+  });
+
+  it('导入时只认以会话 id 命名的 jsonl：目录里只有数据库文件 → missingFile + 可定位的告警，不落库', async () => {
+    const bundle = fs.mkdtempSync(path.join(ROOT, 'db-only-'));
+    const dir = path.join(bundle, 'sessions', `${OC_SID}.native`);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.copyFileSync(SRC_DB, path.join(dir, `${OC_SID}.db`));
+    writeManifest(bundle, 'jsonlonly01', [sessionMember('M1', OC_SID)]);
+    await prisma.session.deleteMany({ where: { taskId: OC_SID } });
+
+    const manifest = parseManifest(JSON.parse(fs.readFileSync(path.join(bundle, 'workflow.json'), 'utf-8')));
+    const state = freshState(manifest.id, bundle);
+    await runImportJob(state, bundle, manifest, { prisma, root: TMP_ROOT });
+
+    expect(state.step).toBe('done');
+    expect(state.missingFile).toBe(1);
+    expect(state.imported).toBe(0);
+    expect(state.failed).toBe(0);
+    expect(state.warnings.some(w => w.includes(OC_SID) && w.includes('无可导入正文'))).toBe(true);
+    expect(await prisma.session.count({ where: { taskId: OC_SID } })).toBe(0);
+  });
+
+  it('完整链路：opencode 库 → 导入 → 导出 jsonl → 放进 bundle → 再导入，会话行、轮次、工具调用、工作目录一致', async () => {
+    // ① 第一处 insight：从 opencode 库直接导入
+    await prisma.session.deleteMany({ where: { taskId: OC_SID } });
+    const direct = await importSession(SRC_DB, OC_SID, prisma, SRC_DB, 'opencode-db');
+    expect(direct.found && direct.imported).toBe(true);
+    // opencode 会话行自带工作目录（夹具里没有，补上）
+    await prisma.session.update({ where: { taskId_framework: { taskId: OC_SID, framework: 'opencode' } }, data: { directory: WORK_DIR } });
+    const before = (await readView())!;
+
+    // ② 导出 jsonl，放进 bundle 的会话目录
+    const scratch = fs.mkdtempSync(path.join(ROOT, 'export-'));
+    const bundle = fs.mkdtempSync(path.join(ROOT, 'bundle-'));
+    const written = await exportSessionToClaudeJsonl(prisma, OC_SID, scratch, 'opencode');
+    expect(written).toContain(path.posix.join('sessions', OC_SID, `${OC_SID}.jsonl`));
+    fs.mkdirSync(path.join(bundle, 'sessions'), { recursive: true });
+    fs.renameSync(path.join(scratch, 'sessions', OC_SID), path.join(bundle, 'sessions', `${OC_SID}.native`));
+    const meta = JSON.parse(fs.readFileSync(path.join(bundle, 'sessions', `${OC_SID}.native`, `${OC_SID}.meta.json`), 'utf-8'));
+    expect(meta.x_lake).toMatchObject({ schema: 'cc-session-meta', data: { producer: 'insight-export', framework: 'opencode', directory: WORK_DIR } });
+
+    // ③ 第二处 insight（没有这个会话）：导入 bundle
+    await prisma.session.deleteMany({ where: { taskId: OC_SID } });
+    writeManifest(bundle, 'jsonlpayload01', [sessionMember('M1', OC_SID)]);
+    const manifest = parseManifest(JSON.parse(fs.readFileSync(path.join(bundle, 'workflow.json'), 'utf-8')));
+    const root = path.join(ROOT, 'run-store');
+    const state = freshState(manifest.id, bundle);
+    await runImportJob(state, bundle, manifest, { prisma, root });
+
+    expect(state.step).toBe('done');
+    expect(state.imported).toBe(1);
+    expect(state.failed).toBe(0);
+    const after = (await readView())!;
+    expect(after.framework).toBe('opencode');
+    expect(after.directory).toBe(WORK_DIR);
+    expect(after.totalToolCallCount).toBe(before.totalToolCallCount);
+    // 令牌各分项一致。总令牌的算法两边不同：从 opencode 库直接导入时合计含缓存令牌，
+    // 从 jsonl 导入时不含——这是 jsonl 导入的统一口径，不在这里抹平
+    const parts = (v: SessionView) => v.turns.map(t => [t.turnIndex, t.role, t.content, t.inputTokens, t.outputTokens, t.reasoningTokens, t.cacheReadTokens]);
+    expect(parts(after)).toEqual(parts(before));
+    expect(after.turns.map(t => t.toolCalls.map(c => [c.toolName, c.argsJson]))).toEqual(before.turns.map(t => t.toolCalls.map(c => [c.toolName, c.argsJson])));
+    const stored = readRun(manifest.id, root)!;
+    expect(stored.meta?.data.ownedSessions).toEqual([{ sid: OC_SID, framework: 'opencode' }]);
+
+    // 重跑幂等
+    const rerun = freshState(manifest.id, bundle);
+    await runImportJob(rerun, bundle, manifest, { prisma, root });
+    expect(rerun.imported).toBe(0);
+    expect(rerun.existing).toBe(1);
   });
 });

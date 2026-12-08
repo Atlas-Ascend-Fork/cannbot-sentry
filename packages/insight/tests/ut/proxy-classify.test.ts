@@ -1,9 +1,9 @@
 // Copyright (c) 2025-2026 Huawei Technologies Co., Ltd.
-// This program is free software; you can redistribute it and/or modify it under the terms and conditions of
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
 // CANN Open Software License Agreement Version 2.0 (the "License").
 // Please refer to the License for details. You may not use this file except in compliance with the License.
 // THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
-// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
 // 统一 proxy 分类器测试：覆盖产物代际 Gen1（wire 指纹）→ Gen2（行级 source）
@@ -78,7 +78,7 @@ describe('classifyProxyCapture 代际信号', () => {
       [{ type: 'user', message: { role: 'user', content: 'go' } }],
       { x_cannbay: { schema: 'cc-session-meta', version: 1, data: { producer: 'cpx', framework: 'opencode', protocol: 'anthropic', ccVersion: '0.9.0', sid: 'x' } } }
     );
-    expect(readCcSessionMeta(f)).toEqual({ producer: 'cpx', framework: 'opencode', ccVersion: '0.9.0', governed: false });
+    expect(readCcSessionMeta(f)).toEqual({ producer: 'cpx', framework: 'opencode', ccVersion: '0.9.0', governed: false, directory: null });
     expect(classifyProxyCapture(f)).toEqual({ isProxy: true, marker: 'opencode-proxy', framework: 'opencode', via: 'meta' });
   });
 

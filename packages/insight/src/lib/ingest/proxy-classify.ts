@@ -1,9 +1,9 @@
 // Copyright (c) 2025-2026 Huawei Technologies Co., Ltd.
-// This program is free software; you can redistribute it and/or modify it under the terms and conditions of
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
 // CANN Open Software License Agreement Version 2.0 (the "License").
 // Please refer to the License for details. You may not use this file except in compliance with the License.
 // THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
-// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
 // proxy 捕获分类的单一权威源。所有"这个 jsonl 是不是 proxy 捕获 / 属于哪个
@@ -81,6 +81,8 @@ export interface CcSessionMeta {
   framework: string | null;
   ccVersion: string | null;
   governed: boolean;
+  /** 会话的工作目录（insight-export 写入的可选字段；cpx 捕获件没有） */
+  directory: string | null;
 }
 
 export function readCcSessionMeta(jsonlPath: string): CcSessionMeta | null {
@@ -89,13 +91,14 @@ export function readCcSessionMeta(jsonlPath: string): CcSessionMeta | null {
   try {
     if (!fs.existsSync(metaPath)) return null;
     const raw = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-    const xb = readEnvelopeWithLegacy(raw) as { schema: string; version: number; data?: { producer?: string; framework?: string; ccVersion?: string; governed?: boolean } } | undefined;
+    const xb = readEnvelopeWithLegacy(raw) as { schema: string; version: number; data?: { producer?: string; framework?: string; ccVersion?: string; governed?: boolean; directory?: unknown } } | undefined;
     if (!xb || xb.schema !== 'cc-session-meta' || xb.version !== 1) return null;
     return {
       producer: xb.data?.producer ?? null,
       framework: xb.data?.framework ?? null,
       ccVersion: xb.data?.ccVersion ?? null,
       governed: xb.data?.governed === true,
+      directory: typeof xb.data?.directory === 'string' && xb.data.directory ? xb.data.directory : null,
     };
   } catch {
     return null;
