@@ -16,7 +16,44 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from sift.errors import EvalValidationError
 from sift.models.enums import AssertionTier, AssertionType
+
+
+def fixture_path_violation(path: str) -> str | None:
+    """夹具 ``path`` 的越界原因;合法时返回 None。
+
+    夹具写入目标 = 本次运行的隔离目录(outputs/)下的 ``path``。``path`` 为绝对路径
+    或含 ``..`` 段时,写入会落到隔离目录之外——导入的 evals.json 可借此覆盖机上
+    任意可写文件。这里只做字面判定(不看盘),加载评测集时即可拒绝。
+    """
+    if not path or not path.strip():
+        return "path is empty"
+    if Path(path).is_absolute():
+        return "absolute paths are not allowed"
+    if ".." in Path(path).parts:
+        return "'..' path segments are not allowed"
+    return None
+
+
+def fixture_target(base_dir: Path, path: str) -> Path:
+    """夹具写入目标路径(已解析符号链接);越出 ``base_dir`` 时抛 EvalValidationError。
+
+    字面校验之外再按解析后的真实路径校验一次:目录内的符号链接可以把合法的相对
+    路径引到 ``base_dir`` 之外。
+    """
+    violation = fixture_path_violation(path)
+    if violation:
+        raise EvalValidationError(
+            f"fixture path must stay inside the run's outputs directory ({violation}): {path!r}"
+        )
+    target = (base_dir / path).resolve()
+    if not target.is_relative_to(base_dir.resolve()):
+        raise EvalValidationError(
+            "fixture path must stay inside the run's outputs directory "
+            f"(resolves outside it through a symbolic link): {path!r}"
+        )
+    return target
 
 
 class Assertion(BaseModel):
@@ -59,7 +96,7 @@ class EvalCase(BaseModel):
 
     def setup_fixtures(self, base_dir: Path) -> None:
         for f in self.fixtures:
-            target = base_dir / f.path
+            target = fixture_target(base_dir, f.path)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(f.content, encoding="utf-8")
 

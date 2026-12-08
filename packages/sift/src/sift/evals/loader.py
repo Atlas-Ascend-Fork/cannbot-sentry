@@ -14,7 +14,7 @@ import json
 from pathlib import Path
 
 from sift.errors import EvalValidationError
-from sift.models import EvalCase, EvalSet, TriggerProbe
+from sift.models import EvalCase, EvalSet, TriggerProbe, fixture_path_violation
 
 
 class EvalLoader:
@@ -42,6 +42,15 @@ class EvalLoader:
             eid = case.id
             if eid in seen_ids:
                 raise EvalValidationError(f"Duplicate eval id: {eid}")
+            # 夹具在 eval 时写入本次运行的隔离目录:路径越界(绝对路径 / `..` 段)
+            # 会把写入落到隔离目录之外,加载即拒绝,不等到运行时
+            for fixture in case.fixtures:
+                violation = fixture_path_violation(fixture.path)
+                if violation:
+                    raise EvalValidationError(
+                        f"Eval {eid}: fixture path must stay inside the run's outputs "
+                        f"directory ({violation}): {fixture.path!r}"
+                    )
             seen_ids.add(eid)
             cases.append(case)
 

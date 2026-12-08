@@ -34,6 +34,7 @@ __all__ = [
     "EvalCase",
     "EvalSet",
     "FixtureFile",
+    "fixture_path_violation",
     "TriggerProbe",
     # Grading models
     "Claim",
@@ -174,6 +175,7 @@ from sift.models.eval_models import (
     EvalSet,
     FixtureFile,
     TriggerProbe,
+    fixture_path_violation,
 )
 from sift.models.execution_models import (
     CheckResult,

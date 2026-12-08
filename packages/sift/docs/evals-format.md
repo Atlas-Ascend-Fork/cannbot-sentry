@@ -112,7 +112,7 @@
 "fixtures": [{"path": "logs/app.log", "content": "2024-01-01 E-AUTH-001 login failed\n..."}]
 ```
 
-`eval` 时把 `content` 写入 claude 工作目录的 `path`,claude 读它干活——**不用外部提供真实文件**。这就是为什么没日志也能 `eval`:日志是考卷内嵌的夹具。**`path` 必须是相对路径**(相对 claude 工作目录):绝对路径会让写入落出隔离目录、而断言在工作目录里查 → 假 FAIL。LLM 出题偶尔写绝对路径(如 `/tmp/xxx/app.log`),`init` 会确定性归一为相对(剥公共前缀,prompt/expectations/断言 params 同步替换)并打 `review:abs-paths-normalized` flag 留痕。
+`eval` 时把 `content` 写入 claude 工作目录的 `path`,claude 读它干活——**不用外部提供真实文件**。这就是为什么没日志也能 `eval`:日志是考卷内嵌的夹具。**`path` 必须是相对路径**(相对 claude 工作目录):绝对路径会让写入落出隔离目录、而断言在工作目录里查 → 假 FAIL。LLM 出题偶尔写绝对路径(如 `/tmp/xxx/app.log`),`init` 会确定性归一为相对(剥公共前缀,prompt/expectations/断言 params 同步替换)并打 `review:abs-paths-normalized` flag 留痕。越界的夹具路径(绝对路径,或含 `..` 段)在 `eval`/`inspect` 加载考卷时即报错拒绝,运行时写入前还会按解析后的真实路径再校验一次——夹具只会写进本次运行的 `outputs/` 目录。
 
 ## flags(后处理标记)
 
