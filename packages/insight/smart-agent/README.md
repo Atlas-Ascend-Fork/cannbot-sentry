@@ -9,7 +9,7 @@ trajectory-analyzer 的 Python 版（功能与 `src/lib/ai/trajectory-analyzer.t
 | `trajectory_parser.py` | 正则提取器：骨架 / skill_content / stats / 门控 / 异常 / readSection |
 | `trajectory_analyzer.py` | 有界 LLM 循环 + schema 校验 + 写 JSON |
 | `server.py` | stdlib HTTP 服务（免装 fastapi），POST /analyze |
-| `analyze.py` | CLI 入口（离线分析单文件） |
+| `eval_analysis.py` | 离线质量评估 CLI（对比轨迹与 analysis JSON） |
 | `tests/test_trajectory.py` | 17 用例（真实 log1.md + mock LLM 循环） |
 
 ## 运行
@@ -26,9 +26,11 @@ python server.py
 # 或指定端口
 CONTEXT_AGENT_PORT=21027 python server.py
 
-# 离线分析单文件
-CONTEXT_LLM_API_KEY=sk-xxx python analyze.py /path/to/log1.md --model qwen3.7-max
+# 离线评估分析质量（对比轨迹与已有分析 JSON）
+python eval_analysis.py /path/to/trajectory.md /path/to/analysis.json
 ```
+
+> 如需在 Python 中离线分析单个轨迹文件，可调用 `trajectory_analyzer.analyze_trajectory(trajectory_path, AIProviderConfig(base_url=..., api_key=..., model=...))`。
 
 ## 与前端联动
 
