@@ -12,7 +12,7 @@ pre-commit install        # 取消：pre-commit uninstall
 
 # 3. 配置 git pc 别名（对指定范围提交运行检查，每个环境执行一次）
 git config --global alias.pc '!f() { pre-commit run --files $(git diff --name-only "$@"); }; f'
-git pc HEAD~x        # 检查最近x笔提交
+git pc HEAD~x        # 检查最近 x 笔提交
 ```
 
 完成上述配置后，`git commit` 时将自动执行检查，无需手动干预。完整说明见下文。
@@ -47,7 +47,7 @@ pre-commit install        # 取消：pre-commit uninstall
 
 # 3. 配置 git pc 别名（对指定范围提交运行检查，每个环境执行一次）
 git config --global alias.pc '!f() { pre-commit run --files $(git diff --name-only "$@"); }; f'
-git pc HEAD~x        # 检查最近x笔提交
+git pc HEAD~x        # 检查最近 x 笔提交
 ```
 
 ## 四、日常使用
@@ -58,7 +58,7 @@ git add . && git commit -m "msg"
 
 # 手动运行
 pre-commit run                        # 暂存区
-pre-commit run clang-format           # 单个hook
+pre-commit run clang-format           # 单个 hook
 
 # 检查指定文件
 pre-commit run --files src/foo.py tests/bar.cpp

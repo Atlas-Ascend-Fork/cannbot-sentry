@@ -29,6 +29,7 @@ import { runCompleteMain } from './cpx-complete';
 import { dropSessionScratch, sweepLeakedPlaceholders } from './cpx-scratch';
 import { findProxyProcs, dedupePairs, isOrphanedProc, type ProxyProc } from './proxy-procs';
 import { resolveInsightBase } from './insight-discovery';
+import { buildInsightRunUrl } from './insight-run-url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1083,7 +1084,7 @@ async function main(): Promise<void> {
     const result = await triggerIngest(captureSid, importPath);
     // Insight 0.2.x 详情页路由是 /run/solo:<taskId>(旧 /session/<taskId> 已 404);
     // cpx 与 context-insight 的路由契约,随 insight 版本演进同步维护。
-    if (result) lastUrl = `${INSIGHT_BASE}/run/solo:${captureSid}`;
+    if (result) lastUrl = buildInsightRunUrl(INSIGHT_BASE, captureSid);
     else log('  ingest failed; you can import manually via the context-insight UI');
   }
   if (lastUrl) {

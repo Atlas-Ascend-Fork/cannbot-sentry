@@ -107,6 +107,9 @@ describe('cpx 会话生命周期收尾（manifest → 占位清理 → 7z at-res
       },
     });
     expect(r.code, `cpx output:\n${r.output}`).toBe(0);
+    // The path-backed sid contract intentionally rejects ':'; the reserved-char
+    // encoding behavior is covered directly by insight-run-url.test.ts.
+    expect(r.output).toContain(`${insightUrl}/run/solo:${encodeURIComponent(SID)}`);
 
     const stem = `${sandbox.captures}/cpx-${SID}`;
     const pinned = readSidDump(sandbox, 'fake-claude');
