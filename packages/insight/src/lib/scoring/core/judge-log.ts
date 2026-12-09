@@ -1,5 +1,5 @@
 // Copyright (c) 2025-2026 Huawei Technologies Co., Ltd.
-// This program is free software: you can redistribute it and/or modify it under the terms and conditions of
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
 // CANN Open Software License Agreement Version 2.0 (the "License").
 // Please refer to the License for details. You may not use this file except in compliance with the License.
 // THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
@@ -22,7 +22,8 @@ import { appendFileSync, mkdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { JudgeCallMeta } from './assembler/types';
-import { CONTEXT_HOME, migrateLegacyDir } from './store';
+import { migrateLegacyDir } from './store';
+import { insightDataHome } from '../../ingest/import-paths';
 import { envelopeFields } from '@/lib/shared/envelope';
 
 export const JUDGE_SCHEMA = 'cc-judge-round';
@@ -80,12 +81,12 @@ export function judgeLogsDir(): string {
   if (process.env.SCORING_DATA_DIR) return path.join(process.env.SCORING_DATA_DIR, JUDGE_LOGS_DIR_NAME);
   if (!legacyJudgeLogsMigrated) {
     legacyJudgeLogsMigrated = true;
-    const target = path.join(CONTEXT_HOME, JUDGE_LOGS_DIR_NAME);
+    const target = path.join(insightDataHome(), JUDGE_LOGS_DIR_NAME);
     // 两个旧位置都收：仓库 data/judge-logs（v2.07 前）与用户目录 judge-logs（v2.07~2.08 曾用名）
-    migrateLegacyDir(path.join(CONTEXT_HOME, 'judge-logs'), target);
+    migrateLegacyDir(path.join(insightDataHome(), 'judge-logs'), target);
     migrateLegacyDir(path.join(process.cwd(), 'data', 'judge-logs'), target);
   }
-  return path.join(CONTEXT_HOME, JUDGE_LOGS_DIR_NAME);
+  return path.join(insightDataHome(), JUDGE_LOGS_DIR_NAME);
 }
 
 /** native user 行（请求原文 / 弃权结果 / run 头尾摘要共用） */
@@ -249,6 +250,11 @@ export class JudgeJournal {
     if (typeof summary.durationMs === 'number') parts.push(`耗时 ${(summary.durationMs / 1000).toFixed(1)}s`);
     if (typeof summary.judgeCalls === 'number') parts.push(`评审调用 ${summary.judgeCalls} 次`);
     if (typeof summary.judgeTokens === 'number') parts.push(`token ${summary.judgeTokens.toLocaleString()}`);
+    // 评审模型的调用情况：成功的、没答上的各多少次
+    const channel = summary.channel as { calls?: number; ok?: number; failed?: number } | null | undefined;
+    if (channel && typeof channel.calls === 'number' && channel.calls > 0) {
+      parts.push(`评审模型调用 ${channel.calls} 次，答上 ${channel.ok ?? 0} 次，没答上 ${channel.failed ?? 0} 次`);
+    }
     const items = summary.items;
     if (items != null && typeof items === 'object') {
       const counts = Object.entries(items as Record<string, number>)
