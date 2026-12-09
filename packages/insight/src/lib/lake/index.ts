@@ -27,6 +27,8 @@ import { importSession } from '@/lib/ingest/data-service';
 import { resolveSource, SourceResolutionError } from '@/lib/ingest/adapters/registry';
 import { sourceOfSessionRow } from '@/lib/ingest/adapters/registry';
 import { resolveSessionFiles } from '@/lib/ingest/session-files';
+import { isStandaloneSessionMain } from './mirror';
+import { pruneStandaloneSessionFiles } from './standalone';
 import type { SessionFileRef } from '@/lib/ingest/adapters/contract';
 import {
   resolveNativeCounterpart,
@@ -84,6 +86,9 @@ export async function importLakeSession(sid: string, prisma: PrismaLike, remote?
       if (!(e instanceof SourceResolutionError)) throw e;
       impLog.warn('lake import source unresolved; falling back to claude-jsonl placeholder path', { sid, error: e.message });
     }
+    // 直接推入数据湖的原始目录（独立会话文件）：导出候选里有同目录其他会话
+    // 的文件，按来源声明的会话文件集只留本会话的
+    if (isStandaloneSessionMain(mainJsonl, sid)) pruneStandaloneSessionFiles(mainJsonl, sid, sourceType);
     const result = await importSession(mainJsonl, sid, prisma, mainJsonl, sourceType);
     // x_lake 补列（docs/lake-schema-spec.md）：核心管线无通道、只存在于
     // 声明里的列（Turn.ttftMs/temperature/maxTokens/modelId/providerId、

@@ -33,7 +33,7 @@ import {
   detectContent as detectCodexContent,
   deriveSessionIdFromPath as deriveCodexSessionId,
 } from './codex-jsonl';
-import { isRolloutFileName } from './codex-naming';
+import { STANDALONE_SESSION_NAMING, type StandaloneSessionNaming } from './standalone-naming';
 import { listSessions as contextInsightListSessions, listSessionFiles as contextInsightListSessionFiles, readSession as contextInsightReadSession, readSessionMeta as contextInsightReadSessionMeta, detectContent as detectContextContent, deriveSessionId as deriveContextSessionId } from './context-insight';
 import {
   listSessions as dshNativeListSessions,
@@ -58,12 +58,9 @@ import { isProxyVersion } from '../../shared/session-format';
 // rollout-*.jsonl 会被当成 claude 的 .jsonl 文件。
 
 const SQLITE_EXTS = ['.db', '.sqlite', '.sqlite3'];
+const standaloneNamingOf = (sourceType: string): StandaloneSessionNaming => STANDALONE_SESSION_NAMING.find(n => n.sourceType === sourceType)!;
+const isJsonlName = standaloneNamingOf('claude-jsonl').sniffFile;
 const isSqliteName = (fileName: string): boolean => SQLITE_EXTS.some(e => fileName.toLowerCase().endsWith(e));
-const isJsonlName = (fileName: string): boolean => {
-  const lower = fileName.toLowerCase();
-  // 不能用 extname：'x.jsonl.7z' 的 extname 是 '.7z'，所以这里只看结尾是不是这三种
-  return lower.endsWith('.jsonl') || lower.endsWith('.jsonl.gz') || lower.endsWith('.jsonl.7z');
-};
 
 const opencodeDbSource: SourceDescriptor = {
   sourceType: 'opencode-db',
@@ -79,7 +76,7 @@ const opencodeDbSource: SourceDescriptor = {
 
 const codexJsonlSource: SourceDescriptor = {
   sourceType: 'codex-jsonl',
-  framework: 'codex',
+  framework: standaloneNamingOf('codex-jsonl').framework,
   listSessions: codexJsonlListSessions,
   readSession: codexJsonlReadSession,
   readSubagents: codexJsonlReadSubagents,
@@ -87,7 +84,7 @@ const codexJsonlSource: SourceDescriptor = {
   extractVersion: extractCodexVersion,
   // 按 rollout- 前缀认 codex 文件：必须排在 claude-jsonl（按 .jsonl 认）前面，
   // 否则 codex 的 rollout-*.jsonl 会被当成 claude 文件
-  sniffFile: (fileName) => isRolloutFileName(fileName),
+  sniffFile: standaloneNamingOf('codex-jsonl').sniffFile,
   detectContent: detectCodexContent,
   deriveSessionId: deriveCodexSessionId,
 };
@@ -110,7 +107,7 @@ const dshNativeSource: SourceDescriptor = {
 
 const claudeJsonlSource: SourceDescriptor = {
   sourceType: 'claude-jsonl',
-  framework: 'claude-code',
+  framework: standaloneNamingOf('claude-jsonl').framework,
   listSessions: claudeJsonlListSessions,
   readSession: claudeJsonlReadSession,
   readSubagents: claudeJsonlReadSubagents,
@@ -119,7 +116,7 @@ const claudeJsonlSource: SourceDescriptor = {
   extractVersion: extractClaudeVersion,
   // 按 .jsonl 结尾认文件：任何 jsonl 都先按 claude 格式试着解析。放最后，
   // 前面按名字匹配的源（rollout- 等）会先命中
-  sniffFile: (fileName) => isJsonlName(fileName),
+  sniffFile: isJsonlName,
   detectContent: detectClaudeContent,
   deriveSessionId: deriveClaudeSessionId,
 };

@@ -32,6 +32,7 @@ import { createLogger } from '../logger';
 const lakeLog = createLogger('lake');
 
 export type { LakeRemote } from './remote';
+import { classifyStandaloneSessionFile, STANDALONE_SESSION_NAMING } from '../ingest/adapters/standalone-naming';
 
 export function lakeCacheDir(remote?: LakeRemote): string {
   return (remote ?? defaultLakeRemote()).cacheDir;
@@ -438,7 +439,72 @@ function bundleOwnerOf(p: string, anchors: Set<string>): string | null {
   return null;
 }
 
-function resolveSessionPath(p: string, bundleAnchors?: Set<string>): { folder: string; root: string; baseline: boolean; dirPath: string } | null {
+const SAFE_SID_RE = /^[\w.-]+$/;
+
+/** 来源 → 入库后的行 framework（独立会话文件没有 meta，框架按来源声明） */
+const STANDALONE_FRAMEWORK = new Map(STANDALONE_SESSION_NAMING.map(n => [n.sourceType, n.framework]));
+
+/** 数据湖文件树里的独立会话文件（规则由解析器注册表按来源声明，这里不认识
+ *  任何具体来源）：未经上传管道整理、直接推入数据湖的原始目录靠它识别——
+ *  codex 的 sessions/年/月/日/<会话文件>、claude 的 projects/<项目>/<会话id>.jsonl
+ *  都是「一个文件一个会话，身份在文件名里」。不这样识别时，这类目录的每一级
+ *  都会被当成一个会话（会话名 = 目录名）。会话 id 会进入定位与物化路径，
+ *  沿用 sid 字符白名单。 */
+function standaloneSessionOf(p: string): { sid: string; sourceType: string } | null {
+  const hit = classifyStandaloneSessionFile(p);
+  return hit && SAFE_SID_RE.test(hit.sessionId) && hit.sessionId !== '.' && hit.sessionId !== '..'
+    ? { sid: hit.sessionId, sourceType: hit.sourceType }
+    : null;
+}
+
+/** 文件是否按独立会话文件的身份归组（区别于会话目录里的文件——那是标准
+ *  上传布局，框架以 meta 为准）。是则返回来源，否则 null。 */
+function looseStandaloneSourceOf(p: string, loc: { folder: string; dirPath: string }): string | null {
+  const standalone = standaloneSessionOf(p);
+  if (!standalone || standalone.sid !== loc.folder || loc.dirPath !== p.slice(0, p.lastIndexOf('/'))) return null;
+  const dirName = loc.dirPath.slice(loc.dirPath.lastIndexOf('/') + 1);
+  return parseSessionFolder(dirName).sid === standalone.sid ? null : standalone.sourceType;
+}
+
+/** 全树文件清单 → 会话布局上下文。
+ *  - sessionDirs：会话目录——目录里直接放着以目录名（去掉 .native）命名的
+ *    主文件或元数据文件（<sid>.jsonl[.7z|.gz] / <sid>.meta.json）。标准上传
+ *    布局、baseline 位、.native 位都是这种目录；目录里的其他文件（查看器
+ *    备注等）一律是会话的附属文件，不按独立会话文件处理。
+ *  - standaloneContainers：独立会话文件所在目录的全部上级目录（不含顶层
+ *    目录）。这些目录只是容器（任务目录、项目目录、年/月/日），直接放在
+ *    其中的说明文件（README、manifest 等）不属于任何会话。 */
+function sessionTreeContextOf(files: string[]): SessionTreeContext {
+  const sessionDirs = new Set<string>();
+  const standaloneContainers = new Set<string>();
+  const dirAndNameOf = (f: string): { dir: string; dirName: string; name: string } | null => {
+    const slash = f.lastIndexOf('/');
+    if (slash < 0) return null;
+    const dir = f.slice(0, slash);
+    return { dir, dirName: dir.slice(dir.lastIndexOf('/') + 1), name: f.slice(slash + 1) };
+  };
+  // 先算全所有会话目录：附属文件（备注等）可能排在主文件之前被遍历到
+  for (const f of files) {
+    const parts = dirAndNameOf(f);
+    if (parts && parts.name.replace(/\.(?:meta\.json|jsonl(?:\.7z|\.gz)?)$/, '') === parseSessionFolder(parts.dirName).sid) {
+      sessionDirs.add(parts.dir);
+    }
+  }
+  for (const f of files) {
+    const parts = dirAndNameOf(f);
+    if (!parts || parts.dirName === 'subagents' || sessionDirs.has(parts.dir) || !standaloneSessionOf(f)) continue;
+    const segs = parts.dir.split('/');
+    for (let i = 2; i <= segs.length; i++) standaloneContainers.add(segs.slice(0, i).join('/'));
+  }
+  return { sessionDirs, standaloneContainers };
+}
+
+interface SessionTreeContext {
+  sessionDirs: Set<string>;
+  standaloneContainers: Set<string>;
+}
+
+function resolveSessionPath(p: string, bundleAnchors?: Set<string>, ctx?: SessionTreeContext): { folder: string; root: string; baseline: boolean; dirPath: string } | null {
   const slash = p.lastIndexOf('/');
   if (slash < 0) return null;
   const segs = p.slice(0, slash).split('/');
@@ -464,7 +530,19 @@ function resolveSessionPath(p: string, bundleAnchors?: Set<string>): { folder: s
       || (!isRootBaseline && p.startsWith(`${folder}/subagents/`));
     if (!anchored) return null;
   }
-  return { folder, root: fi === 0 || isRootBaseline ? '' : segs[0], baseline: fi >= 1 && segs[fi - 1] === 'baseline', dirPath: segs.slice(0, fi + 1).join('/') };
+  // 独立会话文件不在会话目录里（标准上传布局、baseline 位、.native 位的
+  // 目录都以会话命名，目录里的其他文件是会话的附属文件），也不是
+  // subagents/ 名下的文件时，会话身份取自文件本身，范式取所在顶层目录；
+  // 顶层目录里的散文件不识别。没有全树上下文时（只看单个文件的调用方）
+  // 不启用本规则
+  const standalone = ctx ? standaloneSessionOf(p) : null;
+  if (standalone && !ctx!.sessionDirs.has(p.slice(0, slash)) && parseSessionFolder(folder).sid !== standalone.sid && segs[segs.length - 1] !== 'subagents') {
+    return { folder: standalone.sid, root: segs[0], baseline: false, dirPath: p.slice(0, slash) };
+  }
+  const dirPath = segs.slice(0, fi + 1).join('/');
+  // 独立会话文件容器目录里的非会话文件（说明文件等）不构成会话
+  if (!standalone && ctx?.standaloneContainers.has(dirPath)) return null;
+  return { folder, root: fi === 0 || isRootBaseline ? '' : segs[0], baseline: fi >= 1 && segs[fi - 1] === 'baseline', dirPath };
 }
 
 export interface SessionLocation {
@@ -631,11 +709,17 @@ function listSessionsIn(dir: string, remote: LakeRemote): LakeSessionEntry[] {
   // directory <dir>/<sub>/<sid>/ 统一识别；baseline 段紧邻会话目录前计 baseline 位
   const treeFiles = lsTreeFiles(dir, '', remote);
   const bundleAnchors = bundleAnchorsOf(treeFiles);
+  const ctx = sessionTreeContextOf(treeFiles);
   const fileCount = new Map<string, number>();
   const sidLoc = new Map<string, SessionLocation>();
+  // 由独立会话文件识别出的会话 → 来源（无 meta，框架按来源声明——与导入
+  // 入库后的行 framework 一致）
+  const standaloneSources = new Map<string, string>();
   for (const line of treeFiles) {
-    const loc = resolveSessionPath(line, bundleAnchors);
+    const loc = resolveSessionPath(line, bundleAnchors, ctx);
     if (!loc) continue;
+    const sourceType = looseStandaloneSourceOf(line, loc);
+    if (sourceType) standaloneSources.set(loc.folder, sourceType);
     fileCount.set(loc.folder, (fileCount.get(loc.folder) ?? 0) + 1);
     const prev = sidLoc.get(loc.folder);
     // 同 sid 多位置（如根级/存量 + 范式位并存）：保留范式位（root≠rootDir）
@@ -667,7 +751,7 @@ function listSessionsIn(dir: string, remote: LakeRemote): LakeSessionEntry[] {
       // 归属 = 最后一条上传/维护提交，覆盖重传仍更新描述
       if (subject.startsWith('notes(viewer):')) continue;
       for (const file of lines.slice(1)) {
-        const loc = resolveSessionPath(file, bundleAnchors);
+        const loc = resolveSessionPath(file, bundleAnchors, ctx);
         if (loc && !sidCommit.has(loc.folder)) sidCommit.set(loc.folder, { author, time, subject });
       }
     }
@@ -689,7 +773,7 @@ function listSessionsIn(dir: string, remote: LakeRemote): LakeSessionEntry[] {
     // 恒多根彻底：范式 = 所在顶层目录（sessions/ 与自定义 directory 同为
     // 普通目录名）；根级会话（root=''）无范式 → null（导入侧「根目录」桶）
     const paradigm = loc.root || null;
-    entries.push({ sid, recording, fileCount: count, author, submitter, description, commitTime: newest?.time ?? '', framework: meta?.framework ?? null, ccVersion: meta?.ccVersion ?? null, producer: meta?.producer ?? null, opGen: meta?.opGen ?? null, paradigm, isBaseline: loc.baseline });
+    entries.push({ sid, recording, fileCount: count, author, submitter, description, commitTime: newest?.time ?? '', framework: meta?.framework ?? STANDALONE_FRAMEWORK.get(standaloneSources.get(folder) ?? '') ?? null, ccVersion: meta?.ccVersion ?? null, producer: meta?.producer ?? null, opGen: meta?.opGen ?? null, paradigm, isBaseline: loc.baseline });
   }
   entries.sort((a, b) => (b.commitTime || '').localeCompare(a.commitTime || ''));
   return entries;
@@ -914,6 +998,43 @@ function materializeBlobsByBatch(dir: string, planned: Array<{ oid: string; targ
   }
 }
 
+/** 物化主文件是否来自独立会话文件（保留原始文件名）。区别于会话目录
+ *  形态的 <sid>[.native].jsonl[.7z|.gz]。为真时候选里可能带着同目录其他
+ *  会话的文件，调用方需按来源的会话文件集裁剪（见 lake/standalone.ts）。 */
+export function isStandaloneSessionMain(mainJsonl: string, sid: string): boolean {
+  const name = path.basename(mainJsonl);
+  return ![sessionFolderOf(sid, 'capture'), sessionFolderOf(sid, 'native')]
+    .some(stem => [`${stem}.jsonl`, `${stem}.jsonl.7z`, `${stem}.jsonl.gz`].includes(name));
+}
+
+/** 独立会话文件所在目录（导入物化专用）：全树找被来源认领、会话 id 等于
+ *  sid 的文件，取其所在目录与来源。识别口径与列表一致（会话目录里的附属
+ *  文件、subagents/ 名下的文件不算）。同一会话 id 的文件可以分布在多个
+ *  目录（会话续聊后在新目录下生成新文件），全部返回。目录路径逐段过段级
+ *  白名单——它会拼进 ls-tree 的 shell 字符串，而目录名来自仓库内文件路径，
+ *  不受控。不进 locateSessionLocations：其结果被上传流程用于清理旧位置，
+ *  返回原始目录会让重传误删同目录下其他会话的文件。 */
+function locateStandaloneSession(dir: string, remote: LakeRemote, sid: string): { dirPaths: string[]; sourceType: string } | null {
+  const allFiles = lsTreeFiles(dir, '', remote);
+  const anchors = bundleAnchorsOf(allFiles);
+  const { sessionDirs } = sessionTreeContextOf(allFiles);
+  const found = new Map<string, string>();
+  for (const f of allFiles) {
+    if (bundleOwnerOf(f, anchors) != null) continue;
+    const slash = f.lastIndexOf('/');
+    if (slash < 0) continue;
+    const dirPath = f.slice(0, slash);
+    if (sessionDirs.has(dirPath) || dirPath.endsWith('/subagents') || dirPath === 'subagents') continue;
+    const standalone = standaloneSessionOf(f);
+    if (standalone?.sid !== sid) continue;
+    found.set(dirPath, standalone.sourceType);
+  }
+  if (found.size === 0) return null;
+  const [dirPaths, sourceTypes] = [[...found.keys()], [...new Set(found.values())]];
+  if (sourceTypes.length > 1 || !dirPaths.every(d => d.split('/').every(isSafeRootSegment))) return null;
+  return { dirPaths, sourceType: sourceTypes[0] };
+}
+
 /**
  * 把 <root>[/baseline]/<sid>/ 物化到 <cache>/materialized/，重排成 proxy 布局
  * （<sid>.jsonl 与 <sid>/subagents/ 并列 —— claude-jsonl adapter 的约定）。
@@ -931,12 +1052,16 @@ export function materializeSession(sid: string, remote: LakeRemote = defaultLake
   if (remote.lfs) prepareLfsReadPath(dir, remote);
 
   const locs = locateSessionLocations(dir, remote, sid, recording);
-  if (locs.length === 0) throw new Error(`Session folder not found in lake: "${sid}"`);
   if (locs.length > 1) throw new Error(`Session "${sid}" exists in multiple locations (${locs.map(l => locationPath(l, sid)).join(', ')}): 数据仓布局损坏，请手工修复`);
+  // 会话目录不存在时按独立会话文件定位（原生记录位没有这种形态）。两者
+  // 并存时会话目录优先——那是经上传管道治理过的那份
+  const standalone = locs.length === 0 && recording === 'capture' ? locateStandaloneSession(dir, remote, sid) : null;
+  if (locs.length === 0 && !standalone) throw new Error(`Session folder not found in lake: "${sid}"`);
 
-  const prefix = `${locationPath(locs[0], sid)}/`;
+  const prefixes = locs.length > 0 ? [`${locationPath(locs[0], sid)}/`] : standalone!.dirPaths.map(d => `${d}/`);
+  const relOf = (repoPath: string): string => repoPath.slice(prefixes.find(p => repoPath.startsWith(p))!.length);
   // -z：路径永不 quotepath 转义；条目 <mode> SP <type> SP <oid> TAB <path> NUL
-  const treeOut = runGit(`git ls-tree -r -z origin/${remote.branch} -- ${prefix}`, dir).toString('utf8');
+  const treeOut = runGit(`git ls-tree -r -z origin/${remote.branch} -- ${prefixes.join(' ')}`, dir).toString('utf8');
   const entries: Array<{ mode: string; type: string; oid: string; repoPath: string }> = [];
   for (const rec of treeOut.split('\0')) {
     const entry = splitLsTreeEntry(rec);
@@ -944,6 +1069,16 @@ export function materializeSession(sid: string, remote: LakeRemote = defaultLake
     const m = entry.meta.match(/^(\d+)\s+(\w+)\s+([0-9a-f]+)$/);
     if (!m) continue;
     entries.push({ mode: m[1], type: m[2], oid: m[3], repoPath: entry.path });
+  }
+  // 独立会话文件：所在目录下并列着其他会话的文件。候选只取同来源的独立
+  // 会话文件（来源的子代理发现要在盘上看到同目录的文件）与 <sid>/ 子树
+  // （子代理目录）；物化后由来源的 listSessionFiles 圈定本会话的文件集
+  if (standalone) {
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const repoRel = relOf(entries[i].repoPath);
+      const sameSource = standaloneSessionOf(repoRel);
+      if (!repoRel.startsWith(`${sid}/`) && sameSource?.sourceType !== standalone.sourceType) entries.splice(i, 1);
+    }
   }
   if (entries.length === 0) throw new Error(`Session folder not found in lake: "${sid}"`);
 
@@ -960,7 +1095,15 @@ export function materializeSession(sid: string, remote: LakeRemote = defaultLake
   // .jsonl.7z 是压缩出仓形态（治理后 7z，proxy/COMPRESSION-DESIGN.md）；
   // 存量 .jsonl.gz 与旧明文仓件照旧物化 —— 三形态并存，parseJsonlLines 透明解压。
   const targetRelOf = (rel: string): string =>
-    rel === `${sid}.jsonl` || rel === `${sid}.jsonl.7z` || rel === `${sid}.jsonl.gz` || rel === `${sid}.meta.json` ? rel.replace(sid, matStem) : `${matStem}/${rel}`;
+    rel === `${sid}.jsonl` || rel === `${sid}.jsonl.7z` || rel === `${sid}.jsonl.gz` || rel === `${sid}.meta.json` ? rel.replace(sid, matStem)
+      // 独立会话文件的 <sid>/ 子树在仓里带 <sid>/ 前缀，物化后与标准布局同形
+      : `${matStem}/${standalone ? rel.replace(new RegExp(`^${escapeRegExp(sid)}/`), '') : rel}`;
+  // 主文件：会话目录形态 = 物化后的 <matStem>.jsonl[.7z|.gz]（native 记录的
+  // 仓名是 <sid>.jsonl，物化时改名）；独立会话文件形态 = 仓名被认领为本会话
+  // 的那个文件（保留原文件名——导入侧按文件名与内容选择来源）
+  const isMainRel = (repoRel: string, rel: string): boolean =>
+    rel === `${matStem}.jsonl` || rel === `${matStem}.jsonl.7z` || rel === `${matStem}.jsonl.gz`
+    || (standalone != null && !repoRel.includes('/') && standaloneSessionOf(repoRel)?.sid === sid);
 
   if (remote.lfs) {
     // LFS：指针 blob 实体在 LFS 存储，--filters smudge 逐文件拉取（不能批量）。
@@ -968,7 +1111,7 @@ export function materializeSession(sid: string, remote: LakeRemote = defaultLake
     // spawnSync argv 形式——内插进 shell 字符串会被恶意文件名（如 `sub"; cmd;
     // ".jsonl.gz`）注入任意命令；oid 是十六进制无此风险
     for (const e of entries) {
-      const rel = targetRelOf(e.repoPath.slice(prefix.length));
+      const rel = targetRelOf(relOf(e.repoPath));
       const target = path.join(dir, 'materialized', rel);
       fs.mkdirSync(path.dirname(target), { recursive: true });
       const cat = spawnGitAuthed(['cat-file', '--filters', `--path=${e.repoPath}`, e.oid], dir, remote.pullAuth, 300_000);
@@ -976,7 +1119,7 @@ export function materializeSession(sid: string, remote: LakeRemote = defaultLake
         throw new Error(`git cat-file --filters failed for "${e.repoPath}" (${e.oid}): ${cat.error?.message ?? cat.stderr?.toString()}`);
       }
       fs.writeFileSync(target, cat.stdout);
-      if (rel === `${matStem}.jsonl` || rel === `${matStem}.jsonl.7z` || rel === `${matStem}.jsonl.gz`) mainJsonl = target;
+      if (isMainRel(relOf(e.repoPath), rel)) mainJsonl = target;
     }
   } else {
     // 批量物化：缺失 blob 先批量预取（一轮协商拉齐，替代逐文件懒取——实测
@@ -986,15 +1129,17 @@ export function materializeSession(sid: string, remote: LakeRemote = defaultLake
     if (missing.length > 0) prefetchBlobs(dir, missing, remote.pullAuth);
     const planned: Array<{ oid: string; target: string }> = [];
     for (const e of entries) {
-      const rel = targetRelOf(e.repoPath.slice(prefix.length));
+      const rel = targetRelOf(relOf(e.repoPath));
       const target = path.join(dir, 'materialized', rel);
       fs.mkdirSync(path.dirname(target), { recursive: true });
       planned.push({ oid: e.oid, target });
-      if (rel === `${matStem}.jsonl` || rel === `${matStem}.jsonl.7z` || rel === `${matStem}.jsonl.gz`) mainJsonl = target;
+      if (isMainRel(relOf(e.repoPath), rel)) mainJsonl = target;
     }
     materializeBlobsByBatch(dir, planned, remote.pullAuth);
   }
   if (!mainJsonl) throw new Error(`Main jsonl missing for session "${sid}"`);
+  // 独立会话文件的候选里有同目录其他会话的文件：裁剪要用到来源的
+  // listSessionFiles（注册表），由导入编排层接着做——见 isStandaloneSessionMain
   lakeLog.info('materialize done', { sid, recording, ms: Date.now() - t0 });
   return mainJsonl;
 }
@@ -1793,11 +1938,16 @@ export async function readLakeSessions(dir: string, remote: LakeRemote): Promise
 
   const treeFiles = lsTreeFiles(dir, '', remote);
   const bundleAnchors = bundleAnchorsOf(treeFiles);
+  const ctx = sessionTreeContextOf(treeFiles);
   const fileCount = new Map<string, number>();
   const sidLoc = new Map<string, { root: string; baseline: boolean; dirPath: string }>();
+  // 由独立会话文件识别出的会话 → 来源（无 meta，框架按来源声明）
+  const standaloneSources = new Map<string, string>();
   for (const line of treeFiles) {
-    const loc = resolveSessionPath(line, bundleAnchors);
+    const loc = resolveSessionPath(line, bundleAnchors, ctx);
     if (loc) {
+      const sourceType = looseStandaloneSourceOf(line, loc);
+      if (sourceType) standaloneSources.set(loc.folder, sourceType);
       // folder 是目录名——同 sid 双记录下裸目录与 .native 是两个目录，各自
       // 一条目；真实 sid 由 parseSessionFolder 剥后缀还原
       fileCount.set(loc.folder, (fileCount.get(loc.folder) ?? 0) + 1);
@@ -1831,7 +1981,7 @@ export async function readLakeSessions(dir: string, remote: LakeRemote): Promise
       const subject = sep < 0 ? '' : lines[0].slice(sep + 1);
       if (subject.startsWith('notes(viewer):')) continue;
       for (const file of lines.slice(1)) {
-        const loc = resolveSessionPath(file, bundleAnchors);
+        const loc = resolveSessionPath(file, bundleAnchors, ctx);
         if (loc) sidCommit.set(loc.dirPath, { time, subject });
       }
     }
@@ -1852,7 +2002,7 @@ export async function readLakeSessions(dir: string, remote: LakeRemote): Promise
       commitSubject: upload?.subject ?? '',
       submitter: meta?.submitter ?? null,
       description: meta?.description ?? null,
-      framework: meta?.framework ?? null,
+      framework: meta?.framework ?? STANDALONE_FRAMEWORK.get(standaloneSources.get(folder) ?? '') ?? null,
       ccVersion: meta?.ccVersion ?? null,
       producer: meta?.producer ?? null,
       workflow: meta?.workflow ?? null,

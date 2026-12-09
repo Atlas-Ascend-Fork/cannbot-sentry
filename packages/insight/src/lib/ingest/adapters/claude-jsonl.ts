@@ -6,6 +6,7 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
+import { STANDALONE_SESSION_NAMING } from './standalone-naming';
 import fs from 'node:fs';
 import { truncateUtf16Safe, stripSystemReminders } from '@/lib/shared/text-strip';
 import path from 'node:path';
@@ -271,9 +272,8 @@ function normalizeOpenAICompatibleUsage(usage: TokenUsage): TokenUsage {
 // cpx- 前缀剥掉——目录扫描、单文件直导与服务端缺省推导必须落同一 taskId，
 // 否则同一会话以 cpx-<sid>/<sid> 双身份重复入库
 export function deriveSessionIdFromName(fileName: string): string {
-  return fileName.replace(/\.jsonl(\.7z|\.gz)?$/, '').replace(/^cpx-/, '');
+  return STANDALONE_SESSION_NAMING.find(n => n.sourceType === 'claude-jsonl')!.sessionIdOf(fileName) ?? '';
 }
-
 // 路径 → 会话 id（SourceDescriptor.deriveSessionId 能力）：deriveSessionId
 // 契约收完整路径（DSH 的 id 取日志父目录名，只有 basename 推不出来），
 // claude 规则只看文件名，先剥目录
