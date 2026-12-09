@@ -160,9 +160,7 @@ def test_coverage_skill_default_output_stays_in_evals(monkeypatch, tmp_path):
     monkeypatch.setattr(
         cov_cmd,
         "analyze_coverage",
-        lambda skill_path, eval_set, *, model=None, timeout=120, kind=None: CoverageReport(
-            skill_name="sk", points=[]
-        ),
+        lambda skill_path, eval_set, *, model=None, timeout=120, kind=None: CoverageReport(skill_name="sk", points=[]),
     )
 
     r = runner.invoke(cov_cmd.app, ["coverage", str(skill)])
@@ -324,7 +322,6 @@ def test_coverage_augment_appends_flagged_dedup_evals(monkeypatch, tmp_path):
     )
 
     def fake_analyze(skill_path, eval_set, *, model=None, timeout=120, kind=None):
-
         return CoverageReport(
             skill_name="sk", points=[CoveragePoint(label="安全事件升级", source_quote="q", covered_by=[])]
         )  # 1 个漏测点
@@ -333,7 +330,6 @@ def test_coverage_augment_appends_flagged_dedup_evals(monkeypatch, tmp_path):
 
     # fake generate_with_llm:返回 2 道新题,其中一道 prompt 与已有重复(应被去重)
     def fake_gen(self, skill_path, existing_evals=None):
-
         return EvalSet(
             skill_name="sk",
             evals=[
@@ -377,7 +373,6 @@ def test_coverage_augment_feeds_existing_evals(monkeypatch, tmp_path):
     )
 
     def fake_analyze(skill_path, eval_set, *, model=None, timeout=120, kind=None):
-
         return CoverageReport(skill_name="sk", points=[CoveragePoint(label="漏测点A", source_quote="q", covered_by=[])])
 
     monkeypatch.setattr(cov_cmd, "analyze_coverage", fake_analyze)
@@ -409,3 +404,86 @@ def _coverage_skill(tmp_path, text):
     edir.mkdir(parents=True)
     (skill / "SKILL.md").write_text(text, encoding="utf-8")
     return skill, edir
+
+
+def test_parse_response_all_invalid_eval_ids_becomes_gap():
+    """引用全部不存在时,covered_by 置空并回到 gaps,同时记录无效 ID。"""
+    resp = '{"points": [{"label": "path rule", "source_quote": "Preserve paths.", "covered_by": [999]}]}'
+    rep = _parse_coverage_response(resp, "my-skill", valid_eval_ids={1})
+    assert len(rep.points) == 1
+    assert rep.points[0].covered_by == []
+    assert [g.label for g in rep.gaps] == ["path rule"]
+    assert rep.invalid_eval_ids == [999]
+
+
+def test_parse_response_mixed_valid_and_invalid_eval_ids():
+    """有效与无效混合时,仅保留有效 ID,无效 ID 记入诊断字段。"""
+    resp = '{"points": [{"label": "mixed", "source_quote": "q", "covered_by": [1, "999", 2, -1]}]}'
+    rep = _parse_coverage_response(resp, "my-skill", valid_eval_ids={1, 2})
+    assert rep.points[0].covered_by == [1, 2]
+    assert rep.gaps == []
+    assert rep.invalid_eval_ids == [-1, 999]
+
+
+def test_parse_response_all_valid_eval_ids_preserves_coverage():
+    """引用全部有效时保留原样且诊断无效 ID 列表为空。"""
+    resp = '{"points": [{"label": "ok", "source_quote": "q", "covered_by": [1, "2"]}]}'
+    rep = _parse_coverage_response(resp, "my-skill", valid_eval_ids={1, 2})
+    assert rep.points[0].covered_by == [1, 2]
+    assert rep.gaps == []
+    assert rep.invalid_eval_ids == []
+
+
+def test_analyze_coverage_filters_unknown_eval_ids(monkeypatch, tmp_path):
+    """analyze_coverage 将 EvalSet 的有效 ID 传给解析器,拒绝幻觉 ID 误报已覆盖。"""
+    skill = tmp_path / "sk"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text("---\nname: sk\ndescription: d\n---\n# S\n规则X\n", encoding="utf-8")
+    monkeypatch.setattr(
+        cov,
+        "call_claude",
+        lambda *a, **kw: (
+            '{"points": [{"label": "path rule", "source_quote": "The tool must preserve exact paths.", '
+            '"covered_by": [999]}]}'
+        ),
+    )
+    eval_set = EvalSet(skill_name="sk", evals=[EvalCase(id=1, prompt="p", rationale="r")])
+    rep = analyze_coverage(skill, eval_set)
+    assert rep.points[0].covered_by == []
+    assert [g.label for g in rep.gaps] == ["path rule"]
+    assert rep.invalid_eval_ids == [999]
+
+
+def test_parse_response_rejects_non_integer_floats_and_logs_booleans(caplog):
+    """非整数浮点(如 1.5/0.9/nan)与 bool 不得截断为有效整型 ID,且均打 debug 日志。"""
+    resp = '{"points": [{"label": "float-bool", "source_quote": "q", "covered_by": [1.5, 0.9, true, false, 1.0]}]}'
+    with caplog.at_level("DEBUG", logger="sift.evals.coverage"):
+        rep = _parse_coverage_response(resp, "my-skill", valid_eval_ids={0, 1})
+    assert rep.points[0].covered_by == [1]
+    assert rep.invalid_eval_ids == []
+    assert any("non-integer float" in rec.message for rec in caplog.records)
+    assert any("boolean" in rec.message for rec in caplog.records)
+
+
+def test_parse_response_non_integer_float_alone_becomes_gap():
+    """仅含非整数浮点(如 1.5)时不得命中 id 1,应归入漏测 gaps。"""
+    resp = '{"points": [{"label": "hallucinated-float", "source_quote": "q", "covered_by": [1.5]}]}'
+    rep = _parse_coverage_response(resp, "my-skill", valid_eval_ids={1})
+    assert rep.points[0].covered_by == []
+    assert [g.label for g in rep.gaps] == ["hallucinated-float"]
+    assert rep.invalid_eval_ids == []
+
+
+def test_parse_response_normalizes_integer_float_strings_and_rejects_bad_strings(caplog):
+    """字符串整值浮点(如 '1.0'/'2.0')应与数值 1.0 对称归一,非整数/nan/inf 字符串被拒绝。"""
+    resp = (
+        '{"points": [{"label": "str-float", "source_quote": "q", '
+        '"covered_by": ["1.0", " 2.0 ", "1.5", "nan", "inf", "true", "999.0"]}]}'
+    )
+    with caplog.at_level("DEBUG", logger="sift.evals.coverage"):
+        rep = _parse_coverage_response(resp, "my-skill", valid_eval_ids={1, 2})
+    assert rep.points[0].covered_by == [1, 2]
+    assert rep.gaps == []
+    assert rep.invalid_eval_ids == [999]
+    assert any("non-integer float" in rec.message for rec in caplog.records)
+    assert any("non-numeric string" in rec.message for rec in caplog.records)

@@ -15,6 +15,7 @@
 
 import json
 import logging
+import math
 import re
 import time
 from pathlib import Path
@@ -61,10 +62,36 @@ Output JSON ONLY, no other text:
 {{"points": [{{"label": "...", "source_quote": "...", "covered_by": [1]}}]}}"""
 
 
-def _parse_coverage_response(response: str, skill_name: str) -> CoverageReport:
-    """解析 LLM 覆盖映射响应。畸形/空 → 空 report(不炸,漏测诊断宁少报不乱报)。
-    正则抠最大 {...}(fence 在大括号外被自然略过)对齐 generator._parse_llm_response。
-    """
+def _coerce_str_eval_id(raw_id: str, log: logging.Logger) -> int | float | None:
+    stripped = raw_id.strip()
+    try:
+        return int(stripped)
+    except ValueError:
+        try:
+            return float(stripped)
+        except ValueError:
+            log.debug("Ignoring non-numeric string eval ID in coverage response: %r", raw_id)
+            return None
+
+
+def _parse_eval_id(raw_id: object, log: logging.Logger) -> int | None:
+    if isinstance(raw_id, bool):
+        log.debug("Ignoring boolean eval ID in coverage response: %r", raw_id)
+        return None
+    val: object = _coerce_str_eval_id(raw_id, log) if isinstance(raw_id, str) else raw_id
+    if val is None:
+        return None
+    if isinstance(val, float) and (not math.isfinite(val) or not val.is_integer()):
+        log.debug("Ignoring non-integer float eval ID in coverage response: %r", raw_id)
+        return None
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        log.debug("Optional operation failed; continuing with fallback", exc_info=True)
+        return None
+
+
+def _load_coverage_json(response: str) -> dict | None:
     obj = None
     try:
         obj = json.loads(response)
@@ -75,25 +102,35 @@ def _parse_coverage_response(response: str, skill_name: str) -> CoverageReport:
                 obj = json.loads(m.group(0))
             except ValueError:
                 obj = None
-    if not isinstance(obj, dict):
+    return obj if isinstance(obj, dict) else None
+
+
+def _parse_coverage_response(response: str, skill_name: str, valid_eval_ids: set[int] | None = None) -> CoverageReport:
+    """解析 LLM 覆盖映射响应。畸形/空 → 空 report(不炸,漏测诊断宁少报不乱报)。
+    正则抠最大 {...}(fence 在大括号外被自然略过)对齐 generator._parse_llm_response。
+    传入 valid_eval_ids 时仅保留属于当前 EvalSet 的 ID,丢弃的无效 ID 记入诊断字段与日志。
+    """
+    obj = _load_coverage_json(response)
+    if obj is None or not isinstance(obj.get("points"), list):
         return CoverageReport(skill_name=skill_name)
-    raw_points = obj.get("points")
-    if not isinstance(raw_points, list):
-        return CoverageReport(skill_name=skill_name)
+    log = logging.getLogger(__name__)
     points = []
-    for rp in raw_points:
+    discarded_ids: set[int] = set()
+    for rp in obj["points"]:
         if not isinstance(rp, dict):
             continue
         covered = rp.get("covered_by", [])
         if not isinstance(covered, list):
             covered = []
         ids = []
-        for i in covered:
-            try:
-                ids.append(int(i))
-            except (TypeError, ValueError):
-                logging.getLogger(__name__).debug("Optional operation failed; continuing with fallback", exc_info=True)
+        for raw_id in covered:
+            eid = _parse_eval_id(raw_id, log)
+            if eid is None:
                 continue
+            if valid_eval_ids is not None and eid not in valid_eval_ids:
+                discarded_ids.add(eid)
+                continue
+            ids.append(eid)
         points.append(
             CoveragePoint(
                 label=str(rp.get("label", ""))[:200],
@@ -101,7 +138,10 @@ def _parse_coverage_response(response: str, skill_name: str) -> CoverageReport:
                 covered_by=ids,
             )
         )
-    return CoverageReport(skill_name=skill_name, points=points)
+    invalid_eval_ids = sorted(discarded_ids)
+    if invalid_eval_ids:
+        log.warning("Ignored unknown eval IDs in coverage response for %s: %s", skill_name, invalid_eval_ids)
+    return CoverageReport(skill_name=skill_name, points=points, invalid_eval_ids=invalid_eval_ids)
 
 
 def analyze_coverage(
@@ -119,7 +159,7 @@ def analyze_coverage(
         response = call_claude(prompt=prompt, on_usage=usage.update, config=LLMCallConfig(model=model, timeout=timeout))
     except RuntimeError:
         return CoverageReport(skill_name=name, duration_seconds=time.perf_counter() - start)
-    rep = _parse_coverage_response(response, name)
+    rep = _parse_coverage_response(response, name, valid_eval_ids={e.id for e in eval_set.evals})
     rep.token_usage = usage
     rep.duration_seconds = time.perf_counter() - start
     return rep

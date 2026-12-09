@@ -120,6 +120,9 @@ def _print_coverage_summary(report, skill_path: Path, kind: str | None) -> None:
             f" · 耗时 {report.duration_seconds:.1f}s · {tok} tok"
         )
     )
+    invalid_ids = getattr(report, "invalid_eval_ids", None) or []
+    if invalid_ids:
+        console.print(f"[yellow]⚠️ 已忽略响应中不存在的 eval ID: {invalid_ids}[/yellow]")
     decl_word = "agent 定义" if kind == "agent" else "SKILL.md"
     if not gaps:
         console.print((f"[green]✓ 无漏测:{decl_word} 内容点均有 eval 覆盖。[/green]"))

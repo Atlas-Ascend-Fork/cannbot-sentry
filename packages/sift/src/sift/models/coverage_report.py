@@ -20,6 +20,7 @@ class CoveragePoint(BaseModel):
 class CoverageReport(BaseModel):
     skill_name: str
     points: list[CoveragePoint] = Field(default_factory=list)
+    invalid_eval_ids: list[int] = Field(default_factory=list)  # LLM 返回的不在当前 EvalSet 中的 ID
     token_usage: dict = Field(default_factory=dict)
     duration_seconds: float = 0.0
 
