@@ -6,6 +6,15 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
+// Copyright (c) 2025-2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// A copy of the License is located in the "LICENSE" file at the root of the source tree.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+// EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY,
+// OR FITNESS FOR A PARTICULAR PURPOSE. See the License for the full text of the License.
+
 // codex apply_patch 写通道回归（现场形态回放，数据驱动）。
 // 事故：codex 没有 Write/Edit 工具——文件创建与修改全走 apply_patch，且
 // argsJson 是裸 patch 文本（非 JSON）；恢复层与全部写词表按 claude/opencode
@@ -29,7 +38,7 @@ import { GET as runFileRestoreGET } from '@/app/api/observe/run/[runId]/file-res
 import { GET as runDirRestoreGET } from '@/app/api/observe/run/[runId]/dir-restore/route';
 import { parseApplyPatch, isApplyPatchArgs } from '@/lib/apply-patch';
 import { extractFilePath } from '@/lib/file-restore';
-import { isCodeWrite } from '@/lib/scoring/core/test-parser';
+import { isCodeWrite } from '@/lib/scoring/core/code-change';
 
 const FIXTURE = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../data/codex-write-channel.json'), 'utf8')) as {
   session: { taskId: string; framework: string; label: string };
