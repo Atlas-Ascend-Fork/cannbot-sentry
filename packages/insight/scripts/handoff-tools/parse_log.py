@@ -96,6 +96,14 @@ def extract_operator_name(log_path):
     return "unknown"
 
 
+def _split_table_row(line):
+    """拆分 Markdown 表格行并保留空单元格的列位置。
+
+    状态列留空时，后面的备注不能前移到状态列（否则备注以 ❌ 开头会被当成步骤失败）。
+    """
+    return [c.strip() for c in line.strip().strip("|").split("|")]
+
+
 def extract_status_rows(content):
     rows = []
     for line in content.split("\n"):
@@ -103,7 +111,7 @@ def extract_status_rows(content):
             continue
         if line.strip().startswith("|---") or line.strip().startswith("| --"):
             continue
-        cells = [c.strip() for c in line.split("|") if c.strip()]
+        cells = _split_table_row(line)
         if len(cells) >= 2:
             step = cells[0]
             status = cells[1]
@@ -118,7 +126,7 @@ def extract_current_status_table(content):
             continue
         if line.strip().startswith("|---") or line.strip().startswith("| --"):
             continue
-        cells = [c.strip() for c in line.split("|") if c.strip()]
+        cells = _split_table_row(line)
         if len(cells) >= 2:
             key = cells[0].replace("**", "").strip()
             val = cells[1].replace("**", "").strip()
@@ -146,7 +154,7 @@ def find_section_rows(content, section_header):
             continue
         if line.strip().startswith("|---") or line.strip().startswith("| --"):
             continue
-        cells = [c.strip() for c in line.split("|") if c.strip()]
+        cells = _split_table_row(line)
         if len(cells) >= 2:
             step = cells[0].strip()
             status = cells[1].strip()

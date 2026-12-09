@@ -110,14 +110,15 @@ def _format_arch_template(alt_template, op_name, arch):
 
 def resolve_arch_paths(template, arch_alternatives, op_dir, op_name):
     flat = resolve_path(template, op_dir, op_name)
-    if os.path.exists(flat):
+    # 只认文件：扁平路径上的同名目录不能提前返回，否则架构目录里的真实文件被挡住
+    if os.path.isfile(flat):
         return flat, flat
 
     for alt_template in arch_alternatives:
         for arch in ARCH_DIRS:
             p = _format_arch_template(alt_template, op_name, arch)
             resolved = os.path.join(op_dir, p)
-            if os.path.exists(resolved):
+            if os.path.isfile(resolved):
                 return flat, resolved
 
     return flat, flat
@@ -139,7 +140,12 @@ def check_deliverables(op_dir, op_name):
 
     for template in ALL_DELIVERABLE_TEMPLATES:
         resolved = resolve_path(template, op_dir, op_name)
-        exists = os.path.exists(resolved)
+        # 交付件按模板结尾区分类型：以 / 结尾的是目录交付件，其余必须是文件，
+        # 同名目录不计为已有的文件交付件
+        if template.endswith("/"):
+            exists = os.path.isdir(resolved)
+        else:
+            exists = os.path.isfile(resolved)
         size, stub = _probe(resolved) if exists else (0, [])
         results.append({
             "template": template,
@@ -173,8 +179,10 @@ def main():
     target_path = sys.argv[1]
     op_name = sys.argv[2]
 
-    if target_path.endswith("/docs"):
-        op_dir = os.path.dirname(target_path)
+    # 统一按规范化后的最后一个路径分量识别 docs 子目录：算子目录、docs 绝对路径、
+    # 以斜杠结尾的 docs/ 和相对路径 docs 四种写法结果一致
+    if os.path.basename(os.path.abspath(target_path)) == "docs":
+        op_dir = os.path.dirname(target_path.rstrip("/")) or "."
     else:
         op_dir = target_path
 
