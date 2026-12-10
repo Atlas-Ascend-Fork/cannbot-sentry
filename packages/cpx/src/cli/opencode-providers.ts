@@ -353,7 +353,7 @@ function scrapeModelsDevKvValue(dbPath: string): string | null {
   return null;
 }
 
-// ① node:sqlite 只读读 kv 值。失败一律 null（文件不存在/非 sqlite 库/无
+// ① node:sqlite 只读 kv 值。失败一律 null（文件不存在/非 sqlite 库/无
 // kv 表——1.x 时代的库/行不存在/忙锁），由调用方落下一层。
 function readKvValueViaSqlite(dbPath: string): string | null {
   const mod = nodeSqlite();
