@@ -387,7 +387,7 @@ describe('LLM 通道传输层重试（超时 / 空正文）', () => {
     }));
     const { TrackedLlmClient } = await import('../../src/lib/scoring/core/llm');
     const client = new TrackedLlmClient(provider);
-    await expect(client.complete('sys', 'user')).rejects.toThrow('LLM 调用超时（300s · model=m），重试一次仍超时');
+    await expect(client.complete('sys', 'user')).rejects.toThrow('评审模型响应超时（300s · model=m），重试一次仍超时');
   });
 
   it('空正文逐挡加配额（推理吃满配额）4k→16k→32k 全空后如实报错', async () => {

@@ -23,6 +23,7 @@ import { FileScorecardStore } from '../../src/lib/scoring/core/store';
 import { JudgeJournal, JUDGE_SYSTEM_USER_SPLIT } from '../../src/lib/scoring/core/judge-log';
 import { CONTEXT_HOME, migrateLegacyDir } from '../../src/lib/scoring/core/store';
 import { userDefinitionsDir } from '../../src/lib/scoring/user/loader';
+import { insightDataHome } from '../../src/lib/ingest/import-paths';
 
 const prisma = new PrismaClient();
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'judge-log-it-'));
@@ -100,7 +101,7 @@ describe('评分产物迁用户目录（一次性迁移）', () => {
     const prev = process.env.SCORING_USER_DEF_DIR;
     try {
       delete process.env.SCORING_USER_DEF_DIR;
-      expect(userDefinitionsDir()).toBe(path.join(CONTEXT_HOME, 'user-definitions'));
+      expect(userDefinitionsDir()).toBe(path.join(insightDataHome(), 'user-definitions'));
       process.env.SCORING_USER_DEF_DIR = '/tmp/user-def-override';
       expect(userDefinitionsDir()).toBe('/tmp/user-def-override');
     } finally {
