@@ -32,6 +32,7 @@ You receive these sections in your prompt:
 Based on the task, create a rubric with two dimensions:
 
 **Content** (what the output contains):
+
 | Criterion | 1 (Poor) | 3 (Acceptable) | 5 (Excellent) |
 |-----------|----------|----------------|---------------|
 | Correctness | Major errors | Minor errors | Fully correct |
