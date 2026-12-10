@@ -56,6 +56,28 @@ describe('proxy/install.sh standalone installer', () => {
     expect(syntax.status).toBe(0);
   });
 
+  it('preserves a local tsx path when the wrapper directory contains spaces', () => {
+    const pkgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cpx wrapper with spaces-'));
+    try {
+      const binDir = path.join(pkgDir, 'node_modules', '.bin');
+      fs.mkdirSync(binDir, { recursive: true });
+      const wrapper = path.join(pkgDir, 'cpx-cli');
+      fs.copyFileSync(REPO_WRAPPER, wrapper);
+      const fakeTsx = path.join(binDir, 'tsx');
+      fs.writeFileSync(fakeTsx, '#!/bin/sh\nprintf "arg=<%s>\\n" "$@"\n');
+      fs.chmodSync(fakeTsx, 0o755);
+
+      const r = spawnSync('bash', [wrapper, '--version'], { encoding: 'utf-8' });
+      expect(r.status).toBe(0);
+      expect(r.stdout.trimEnd().split('\n')).toEqual([
+        `arg=<${path.join(pkgDir, 'src/cli/cpx-cli.ts')}>`,
+        'arg=<--version>',
+      ]);
+    } finally {
+      fs.rmSync(pkgDir, { recursive: true, force: true });
+    }
+  });
+
   it('is idempotent (re-run keeps a valid wrapper)', () => {
     const r = runInstall();
     expect(r.status).toBe(0);

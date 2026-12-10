@@ -14,9 +14,14 @@
 # insight package (in-repo runs), then npx.
 set -e
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
-TSX=""
+TSX=()
 for d in "$SCRIPT_DIR" "$SCRIPT_DIR/.." "$SCRIPT_DIR/../.." "$SCRIPT_DIR/../insight"; do
-  [ -x "$d/node_modules/.bin/tsx" ] && TSX="$d/node_modules/.bin/tsx" && break
+  if [ -x "$d/node_modules/.bin/tsx" ]; then
+    TSX=("$d/node_modules/.bin/tsx")
+    break
+  fi
 done
-[ -n "$TSX" ] || TSX="npx --yes tsx"
-exec $TSX "$SCRIPT_DIR/src/cli/cpx-cli.ts" "$@"
+if [ "${#TSX[@]}" -eq 0 ]; then
+  TSX=(npx --yes tsx)
+fi
+exec "${TSX[@]}" "$SCRIPT_DIR/src/cli/cpx-cli.ts" "$@"
