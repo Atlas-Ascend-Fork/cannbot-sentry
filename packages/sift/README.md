@@ -50,10 +50,13 @@ pip install -e .
 
 # 安装 sift-guide（可选，让 Claude 自动选择评测命令）
 # macOS / Linux:
+mkdir -p ~/.claude/skills/sift-guide ~/.config/opencode/skills/sift-guide
 cp tools/skills/sift-guide/SKILL.md ~/.claude/skills/sift-guide/SKILL.md
 cp tools/skills/sift-guide/SKILL.md ~/.config/opencode/skills/sift-guide/SKILL.md
 
 # Windows:
+if not exist "%USERPROFILE%\.claude\skills\sift-guide" mkdir "%USERPROFILE%\.claude\skills\sift-guide"
+if not exist "%USERPROFILE%\.config\opencode\skills\sift-guide" mkdir "%USERPROFILE%\.config\opencode\skills\sift-guide"
 copy tools\skills\sift-guide\SKILL.md %USERPROFILE%\.claude\skills\sift-guide\SKILL.md
 copy tools\skills\sift-guide\SKILL.md %USERPROFILE%\.config\opencode\skills\sift-guide\SKILL.md
 ```
