@@ -500,10 +500,7 @@ def inject_flow_metrics(analysis: dict, trajectory_text: str) -> dict:
             node["durationSec"] = round(dur, 1)
             node["tokensKt"] = round(tokens, 1)
             node["turnCount"] = tc
-            if len(session_keys) == 1:
-                node["subSessions"] = session_keys
-            else:
-                node["subSessions"] = session_keys
+            node["subSessions"] = session_keys
         elif turn in turns:
             # 主 Agent turn（如 invoke 节点）
             node["durationSec"] = round(turns[turn]["duration_sec"], 1)

@@ -12,7 +12,6 @@
 
 用法: python eval_analysis.py <trajectory.md> <analysis.json>
 """
-import json
 import logging
 import sys
 from pathlib import Path

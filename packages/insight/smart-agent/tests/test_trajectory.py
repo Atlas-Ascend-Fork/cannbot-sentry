@@ -36,7 +36,6 @@ from trajectory_analyzer import (
     AIProviderConfig,
     AnalysisError,
     SchemaError,
-    MAX_AGENT_ROUNDS,
     _tool_read,
     _tool_grep,
     _tool_bash,
