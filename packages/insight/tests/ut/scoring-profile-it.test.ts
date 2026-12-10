@@ -147,11 +147,11 @@ describe('激活 quick → runScorecard 体现', () => {
     expect(card!.framework.coverage).toBeGreaterThan((globalThis as Record<string, unknown>).__coverageDefault as number);
   });
 
-  it('算子开发模板：weightsUsed 按覆盖值归一（D3 40%，归一后 0.44）', async () => {
+  it('算子开发模板：weightsUsed 按参与的维度归一（D3 40%；第六维度改为不出分前归一后 0.40，之后为 0.44）', async () => {
     await ACTIVATE('preset:operator');
     const card = await runScorecard(SID, prisma, { store });
     expect(card!.framework.profile).toEqual({ id: 'preset:operator', name: '算子开发' });
-    expect(card!.framework.weightsUsed['D3']).toBeCloseTo(0.44, 2);
+    expect(card!.framework.weightsUsed['D3']).toBeCloseTo(0.40, 2);
   });
 
   it('删激活的用户配置回落默认；删模板 400', async () => {

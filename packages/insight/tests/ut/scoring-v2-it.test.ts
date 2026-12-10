@@ -198,7 +198,7 @@ describe('端到端：导入 → 确定性层 → 六维评分卡', () => {
     const card = await runScorecard(NOVERIFY, prisma, { store });
     const v = card!.dimensions.find(d => d.dimensionId === 'D1')!.items.find(i => i.itemId === 'D1.verifiedRun')!;
     expect(v.verdict).toBe('none');                       // grep "test" 不在白名单，不算验证
-    expect(v.value).toBe('改代码后无验证运行');
+    expect(v.value).toBe('改代码后没有运行测试');
     expect(v.evidence.length).toBe(1);
     expect(v.evidence[0]!.turnIndex).toBeGreaterThan(0);
     expect(v.evidence[0]!.label).toBe('最后一次改代码：/src/conf.ts');

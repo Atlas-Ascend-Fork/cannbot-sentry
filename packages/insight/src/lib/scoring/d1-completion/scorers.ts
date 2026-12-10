@@ -6,20 +6,24 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// D1 评分器：D1.stopReason~verifiedRun 代码直算（v1 资产迁移）+ D1.acceptance/goalCoverage LLM（judge 基建实例化）。
+// D1 评分器：D1.stopReason / selfReport / verifiedRun 代码直算 + D1.acceptance / goalCoverage LLM（judge 基建实例化）。
+// agent 列的待办清单不在这里按步骤对账：一个步骤有没有真的做，要看操作内容才知道，交给目标覆盖（评审模型）核对。
 
 import { Scorer, okResult, notApplicable, ev, round2, type ScorerContext } from '../core/scorer';
 import type { ScoreItemSchema } from '../core/schema';
 import type { SubItemResult } from '../core/types';
 import { ChecklistJudgeScorer, CoverageJudgeScorer } from '../core/judge';
-import { findLastVerifiedRun, lastWriteSeq, isCodeWrite } from '../core/test-parser';
+import { commandOf, findLastVerifiedRun } from '../core/test-parser';
+import { lastCodeChangeSeq } from '../core/code-change';
+import { extractTodoSteps } from '../core/todo-steps';
+import { countsText, parseReportedFraction, taskCountScore } from '../core/task-counts';
 import { extractFilePath } from '@/lib/file-restore';
-import type { ScoreToolCall } from '../core/assembler/types';
+import { isShellToolCall } from '@/lib/tool-conventions';
 
 const item = (id: string): ScoreItemSchema => ({
   id,
   dimension: 'D1',
-  name: { 'D1.stopReason': '结束原因', 'D1.selfReport': '自报完成态', 'D1.planReconcile': '计划对账', 'D1.verifiedRun': '验证证据', 'D1.acceptance': '验收清单对账', 'D1.goalCoverage': '目标覆盖对账' }[id] ?? id,
+  name: { 'D1.stopReason': '结束原因', 'D1.selfReport': '自报完成态', 'D1.verifiedRun': '验证证据', 'D1.acceptance': '验收清单对账', 'D1.goalCoverage': '目标覆盖对账' }[id] ?? id,
   scorerKind: 'rule',
 });
 
@@ -35,153 +39,106 @@ class FinishReasonScorer extends Scorer {
       normal: { verdict: 'normal', label: '正常结束' },
       error: { verdict: 'error', label: '错误崩溃' },
       truncated: { verdict: 'truncated', label: '上下文截断' },
-      unknown: { verdict: 'unknown', label: '无法确定（无 wire 报文）' },
+      unknown: { verdict: 'unknown', label: '无法确定（记录里没有任务的结束状态）' },
     };
     const m = map[fr] ?? map.unknown;
     return okResult(ctx.def, {
       verdict: m.verdict,
       value: m.label,
       ...(fr === 'normal' ? { score: 1 } : fr === 'error' ? { score: 0 } : {}),   // 完成度分：unknown 不掺
-      formula: `wire stop_reason / 末轮状态 → ${m.label}`,
+      formula: `任务结束的方式：${m.label}`,
     });
   }
 }
 
 // ── D1.selfReport 自报完成态（末次 TodoWrite）───────────────────────
-
-export function extractTodoSteps(toolCalls: ScoreToolCall[]): Array<{ content: string; status: string }> | null {
-  const todoCalls = toolCalls.filter(tc => {
-    const n = tc.toolName.toLowerCase();
-    return n === 'todowrite' || n === 'todo_write' || n === 'todo';
-  });
-  if (todoCalls.length === 0) return null;
-  const last = todoCalls[todoCalls.length - 1];
-  if (!last.argsJson) return null;
-  try {
-    const parsed = JSON.parse(last.argsJson) as { todos?: Array<{ content?: unknown; status?: unknown }> };
-    if (!Array.isArray(parsed.todos) || parsed.todos.length === 0) return null;
-    const steps = parsed.todos
-      .map(t => ({ content: typeof t.content === 'string' ? t.content : '', status: typeof t.status === 'string' ? t.status : '' }))
-      .filter(t => t.content.length > 0);
-    return steps.length > 0 ? steps : null;
-  } catch {
-    return null;
+/** 没有待办清单时的自报：末尾几条助手消息里最后一处带计数的汇报（「已完成 54/57」） */
+function reportedCounts(ctx: ScorerContext): SubItemResult {
+  const reports = ctx.input.turns
+    .filter(t => !t.isSubagent && t.role === 'assistant' && (t.content ?? '').trim().length > 0)
+    .slice(-5)
+    .reverse();
+  for (const turn of reports) {
+    const counts = parseReportedFraction(turn.content ?? '');
+    if (!counts) continue;
+    const completed = counts.failed === 0 && counts.unsettled === 0;
+    return okResult(ctx.def, {
+      verdict: completed ? 'completed' : 'incomplete',
+      value: countsText(counts),
+      score: taskCountScore(counts),
+      formula: `第 ${turn.turnIndex} 轮 agent 自己报告：${countsText(counts)} → 报告为${completed ? '已完成' : '未完成'}`,
+      evidence: [ev(turn.turnIndex, `自报：${countsText(counts)}`)],
+      note: 'agent 自己说做完了不算数，做没做成要看验证结果',
+    });
   }
+  return notApplicable(ctx.def, '没有待办清单，末尾的汇报里也没有任务计数，无法评判');
 }
 
 class SelfReportScorer extends Scorer {
   readonly id = 'D1.selfReport';
-  readonly needs = ['toolCalls'] as const;
+  readonly needs = ['toolCalls', 'turns'] as const;
 
   async run(ctx: ScorerContext): Promise<SubItemResult> {
     const steps = extractTodoSteps(ctx.input.toolCalls);
-    if (!steps) return notApplicable(ctx.def, '缺少 TodoWrite 计划声明，无法评判');
+    if (!steps) return reportedCounts(ctx);
     const open = steps.filter(s => !['completed', 'done'].includes(s.status.toLowerCase()));
     const verdict = open.length === 0 ? 'completed' : 'incomplete';
     return okResult(ctx.def, {
       verdict,
       value: `${steps.length - open.length}/${steps.length}`,
       score: round2((steps.length - open.length) / steps.length),   // 完成度分 = 已勾 / 总数
-      formula: `末次 TodoWrite：${steps.length} 项中 ${open.length} 项未勾 → 自报${verdict === 'completed' ? '完成' : '未完成'}`,
+      formula: `最后一份待办清单共 ${steps.length} 项，其中 ${open.length} 项没有勾选 → 报告为${verdict === 'completed' ? '已完成' : '未完成'}`,
       evidence: open.slice(0, 5).map(s => ev(null, `未勾：${s.content.slice(0, 60)}`)),
-      note: '自报不是证据，只参与组合（自报完成 + 无验证 = 「未验证的成功」嫌疑）',
-    });
-  }
-}
-
-// ── D1.planReconcile 计划对账（v1 computePlanDeviation 迁移，只取两端）──
-
-function tokenizeStep(step: string): string[] {
-  const out = new Set<string>();
-  const lower = step.toLowerCase();
-  for (const m of lower.matchAll(/[a-z0-9_\-./]{2,}/g)) out.add(m[0]);
-  for (const m of lower.matchAll(/[一-鿿]+/g)) {
-    const run = m[0];
-    if (run.length <= 2) out.add(run);
-    else for (let i = 0; i + 2 <= run.length; i++) out.add(run.slice(i, i + 2));
-  }
-  return [...out];
-}
-
-const HIGH_PLAN = 0.8;
-const LOW_PLAN = 0.5;
-
-class PlanDeviationScorer extends Scorer {
-  readonly id = 'D1.planReconcile';
-  readonly needs = ['toolCalls'] as const;
-
-  async run(ctx: ScorerContext): Promise<SubItemResult> {
-    const steps = extractTodoSteps(ctx.input.toolCalls);
-    if (!steps) return notApplicable(ctx.def, '缺少 TodoWrite 计划声明，无法评判');
-
-    const searchSpace = ctx.input.toolCalls
-      .filter(tc => {
-        const n = tc.toolName.toLowerCase();
-        return n !== 'todowrite' && n !== 'todo_write' && n !== 'todo';
-      })
-      .map(tc => ({
-        tc,
-        text: `${tc.argsJson ?? ''}\n${(tc.resultJson ?? '').slice(0, 20000)}`.toLowerCase(),
-      }));
-
-    const matches = steps.map(step => {
-      const tokens = tokenizeStep(step.content);
-      let hit: { turnIndex: number; tool: string } | null = null;
-      for (const s of searchSpace) {
-        const found = tokens.filter(t => s.text.includes(t));
-        const ok = found.length >= 2 || (found.length >= 1 && found[0].length >= 4);
-        if (ok) { hit = { turnIndex: s.tc.turnIndex, tool: s.tc.toolName }; break; }
-      }
-      return { step: step.content, matched: hit !== null, hit };
-    });
-
-    const total = steps.length;
-    const matched = matches.filter(m => m.matched).length;
-    const ratio = total === 0 ? 0 : matched / total;
-    const verdict = ratio >= HIGH_PLAN ? 'high' : ratio < LOW_PLAN ? 'low' : 'mid';
-
-    return okResult(ctx.def, {
-      verdict,
-      value: round2(ratio),
-      score: round2(ratio),   // 完成度分 = 计划对账率
-      unit: 'ratio',
-      formula: `对账率 = 有工具痕迹步骤 / 总步骤 = ${matched} / ${total} = ${round2(ratio)}（≥${HIGH_PLAN} 正面 / <${LOW_PLAN} 负面）`,
-      evidence: matches.filter(m => !m.matched).slice(0, 5).map(m => ev(null, `无痕迹：${m.step.slice(0, 60)}`))
-        .concat(matches.filter(m => m.matched).slice(0, 3).map(m => ev(m.hit!.turnIndex, `「${m.step.slice(0, 40)}」→ ${m.hit!.tool}`))),
-      note: '找到字样 ≠ 做成，只取两端参与判定',
+      note: 'agent 自己说做完了不算数；说做完了却没有验证，按可疑处理',
     });
   }
 }
 
 // ── D1.verifiedRun 验证证据（白名单 + 时序：最后一次改代码之后）───────
-// 改代码口径（isCodeWrite，与 D3.testResults 共用）：源码/配置/构建文件算，
-// 纯文档写不算——测试跑完后只补文档的收尾不该把验证窗口推到最后。
+// 「最后一次修改代码」的口径在 core/code-change.ts，与 D3.testResults 共用。
+
+const UNPARSED_RUN_VALUE = '运行了测试但读不出结果';
 
 class VerificationScorer extends Scorer {
   readonly id = 'D1.verifiedRun';
   readonly needs = ['toolCalls'] as const;
 
+  /** 只认输出里带标准汇总行的测试命令（最后一次修改代码之后的最后一次）；
+   *  运行了测试但输出读不出数量时不猜，由「测试结果」一项交评审模型判断 */
   async run(ctx: ScorerContext): Promise<SubItemResult> {
-    const since = lastWriteSeq(ctx.input.toolCalls, tc => isCodeWrite(tc.toolName, tc.argsJson));
+    return this.byCommand(ctx);
+  }
+
+  private async byCommand(ctx: ScorerContext): Promise<SubItemResult> {
+    const since = lastCodeChangeSeq(ctx.input.toolCalls, ctx.input.workDirs);
     const last = findLastVerifiedRun(ctx.input.toolCalls, { sinceSeq: since });
     if (!last) {
       // 指到最后一次改代码的轮次——用户可跳过去自查之后是否真的没验证
       const lastWrite = since >= 0 ? ctx.input.toolCalls.find(tc => tc.seq === since) : undefined;
       return okResult(ctx.def, {
         verdict: 'none',
-        value: since >= 0 ? '改代码后无验证运行' : '无验证运行',
-        formula: '白名单验证命令（npm test / pytest / make / ctest…；grep "test"、cat 不算）在最后一次改代码之后无运行',
-        evidence: lastWrite ? [ev(lastWrite.turnIndex, `最后一次改代码：${extractFilePath(lastWrite.argsJson) ?? lastWrite.toolName}`)] : [],
-        note: '宁漏勿错：只认白名单命令',
+        value: since >= 0 ? '改代码后没有运行测试' : '没有运行测试',
+        formula: '最后一次修改代码之后，没有运行测试命令（如 npm test / pytest / make / ctest）',
+        evidence: lastWrite ? [ev(lastWrite.turnIndex, `最后一次改代码：${isShellToolCall(lastWrite.toolName) ? commandOf(lastWrite.argsJson).replace(/\s+/g, ' ').slice(0, 80) : extractFilePath(lastWrite.argsJson) ?? lastWrite.toolName}`)] : [],
+        note: '只把测试命令当作测试，避免把其他命令误认为测试',
       });
     }
     const { call, summary } = last;
+    if (summary?.framework === 'gate' && summary.failed > 0) {
+      return okResult(ctx.def, {
+        verdict: 'none',
+        value: '测试有用例没通过，是否算问题待评审确认',
+        formula: `最后一次修改代码之后运行了测试，输出里的准入结论行写着 ${summary.passed} 个通过、${summary.failed} 个没通过`,
+        evidence: [ev(call.turnIndex, `最后一次测试：第 ${call.turnIndex} 轮`)],
+        note: '没通过是不是问题要看上下文（比如与基线相同、随后已复核通过），由「测试结果」一项交评审模型判断；这里不据此判未完成',
+      });
+    }
     if (summary && summary.failed === 0 && summary.passed > 0) {
       return okResult(ctx.def, {
         verdict: 'passed',
         value: `${summary.passed} passed`,
         score: 1,
-        formula: `最后一次改代码后 §${call.turnIndex} 跑 ${summary.framework}：${summary.passed} 通过 / ${summary.skipped} 跳过`,
+        formula: `最后一次修改代码之后，第 ${call.turnIndex} 轮运行了 ${summary.framework}：${summary.passed} 个通过 / ${summary.skipped} 个跳过`,
         evidence: [ev(call.turnIndex, `验证命令（${summary.framework}）`)],
       });
     }
@@ -190,15 +147,16 @@ class VerificationScorer extends Scorer {
         verdict: 'failed',
         value: `${summary.passed} passed / ${summary.failed} failed`,
         score: 0,
-        formula: `§${call.turnIndex} ${summary.framework}：${summary.passed} 通过 / ${summary.failed} 失败`,
+        formula: `第 ${call.turnIndex} 轮运行 ${summary.framework}：${summary.passed} 个通过 / ${summary.failed} 个失败`,
         evidence: [ev(call.turnIndex, `验证失败（${summary.framework}）`)],
       });
     }
     return okResult(ctx.def, {
       verdict: 'none',
-      value: '跑了验证但输出不可解析',
-      formula: `§${call.turnIndex} 有白名单验证命令，但输出无测试统计（解析不出计数按无验证计）`,
-      evidence: [ev(call.turnIndex, '验证命令输出不可解析')],
+      value: UNPARSED_RUN_VALUE,
+      formula: `第 ${call.turnIndex} 轮运行了测试命令，但输出里没有写明通过和失败的数量，不据此下结论；这次测试的结果由评审模型看输出判断`,
+      evidence: [ev(call.turnIndex, '测试输出读不出通过数量')],
+      note: '测试输出读不出通过数量',
     });
   }
 }
@@ -209,7 +167,6 @@ export function d1Scorers(): Scorer[] {
   return [
     new FinishReasonScorer(),
     new SelfReportScorer(),
-    new PlanDeviationScorer(),
     new VerificationScorer(),
     new ChecklistJudgeScorer(item('D1.acceptance'), {
       declaration: input => input.workflowDecl?.acceptance ?? null,

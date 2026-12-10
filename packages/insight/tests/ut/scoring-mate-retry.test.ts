@@ -1,9 +1,9 @@
 // Copyright (c) 2025-2026 Huawei Technologies Co., Ltd.
 // This program is free software, you can redistribute it and/or modify it under the terms and conditions of
 // CANN Open Software License Agreement Version 2.0 (the "License").
-// Please refer to the License for details. Please do not use this file except in compliance with the License.
+// Please refer to the License for details. You may not use this file except in compliance with the License.
 // THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
-// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
 // Mate 保底重试（最多两次）：输出解析不出 JSON 时自动再评一次。
@@ -21,12 +21,12 @@ vi.mock('../../src/lib/scoring/mate-agent/material', () => ({
   safeId: (s: string) => s.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 80),
 }));
 
-/** 假 agent 进程：同步吐 stdout，下一拍 close(0) */
-function fakeChild(stdoutText: string) {
+/** 假 agent 进程：同步吐 stdout，下一拍 close(exitCode) */
+function fakeChild(stdoutText: string, exitCode = 0) {
   return {
     stdout: { on: (_ev: string, cb: (d: Buffer) => void) => { if (stdoutText) cb(Buffer.from(stdoutText)); } },
     stderr: { on: () => {} },
-    on: (ev: string, cb: (...a: unknown[]) => void) => { if (ev === 'close') setTimeout(() => cb(0), 1); },
+    on: (ev: string, cb: (...a: unknown[]) => void) => { if (ev === 'close') setTimeout(() => cb(exitCode), 1); },
     kill: () => {},
   };
 }
@@ -87,4 +87,18 @@ describe('runMateAgentDimension 保底重试（最多两次）', () => {
     expect(fs.readFileSync(logFile!, 'utf-8')).toContain('─── 重试输出 ───');
     expect(fs.readFileSync(logFile!, 'utf-8')).toContain('纯文字回复二');
   });
+
+  it('模型服务额度用完（一行 JSON 错误、非零退出）→ 不重试，失败原因说人话', async () => {
+    const quota = JSON.stringify({ type: 'error', error: { type: 'provider.quota', message: 'Free usage limit reached. Free models work in OpenCode (https://example.com)' } });
+    spawnMock.mockReturnValueOnce(fakeChild(quota, 1));
+    const { runMateAgentDimension } = await import('../../src/lib/scoring/mate-agent/runner');
+    const r = await runMateAgentDimension('retry-t4', null as never, 'D6', { tool: 'claude', timeoutMs: 1000 });
+    expect(spawnMock).toHaveBeenCalledTimes(1);
+    expect(r.items).toBeNull();
+    expect(r.parseError).toContain('模型服务的额度已用完（provider.quota）');
+    expect(r.parseError).not.toContain('重试后仍失败');
+    expect(r.parseError).not.toContain('{"type"');
+    expect(r.parseError).not.toContain('原始输出见');
+  });
+
 });

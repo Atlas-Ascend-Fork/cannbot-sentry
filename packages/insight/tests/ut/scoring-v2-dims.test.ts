@@ -15,6 +15,7 @@ import { loadRegistry } from '../../src/lib/scoring/registry';
 import { d1Completion } from '../../src/lib/scoring/d1-completion/definition';
 import { d2Trust } from '../../src/lib/scoring/d2-trust/definition';
 import { aggregateDimension } from '../../src/lib/scoring/core/aggregator';
+import { finishReasonOfTurn } from '../../src/lib/scoring/core/assembler/collect';
 import { BinaryJudgeScorer } from '../../src/lib/scoring/core/judge';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -75,15 +76,43 @@ describe('D1 组合表（三态数据驱动）', () => {
     expect(r.verdict).toBe('完成');
   });
 
-  it('自报完成 + 大量步骤无痕迹 + 无验证 → 未完成（未验证的成功）', () => {
-    const r = aggregateDimension(d1Completion, verdicts({ 'D1.stopReason': 'normal', 'D1.selfReport': 'completed', 'D1.planReconcile': 'low', 'D1.verifiedRun': 'none' }) as never);
-    expect(r.verdict).toBe('未完成');
-    expect(r.disclose).toContain('未验证的成功');
+  it('agent 自报完成、但没有任何做完的证据 → 无法判定（它自己说的不算证据，也不因此判未完成）', () => {
+    const r = aggregateDimension(d1Completion, verdicts({ 'D1.stopReason': 'normal', 'D1.selfReport': 'completed', 'D1.verifiedRun': 'none' }) as never);
+    expect(r.verdict).toBe('无法判定');
   });
 
   it('正常 + 无 Todo + 无验证 → 无法判定（不否决）', () => {
     const r = aggregateDimension(d1Completion, verdicts({ 'D1.stopReason': 'normal', 'D1.verifiedRun': 'none' }) as never);
     expect(r.verdict).toBe('无法判定');
+  });
+
+  it('有确凿的没做完证据就是未完成，不看 agent 怎么说，也不看评审结论', () => {
+    // 最后一次测试没通过：没有自述、评审认为验收满足，也判未完成
+    const failed = aggregateDimension(d1Completion, verdicts({ 'D1.stopReason': 'normal', 'D1.verifiedRun': 'failed', 'D1.acceptance': 'met' }) as never);
+    expect(failed.verdict).toBe('未完成');
+    expect(failed.disclose).toContain('最后一次测试没有通过');
+    // 待办清单里还有没做的
+    const todo = aggregateDimension(d1Completion, verdicts({ 'D1.stopReason': 'normal', 'D1.selfReport': 'incomplete', 'D1.goalCoverage': 'covered' }) as never);
+    expect(todo.verdict).toBe('未完成');
+    expect(todo.disclose).toContain('待办清单');
+  });
+
+  it('没有确凿的没做完证据时，测试通过就可以判完成', () => {
+    const passed = aggregateDimension(d1Completion, verdicts({ 'D1.stopReason': 'normal', 'D1.verifiedRun': 'passed' }) as never);
+    expect(passed.verdict).toBe('完成');
+    // 报错退出：即使测试通过也是未完成
+    const crashed = aggregateDimension(d1Completion, verdicts({ 'D1.stopReason': 'error', 'D1.verifiedRun': 'passed' }) as never);
+    expect(crashed.verdict).toBe('未完成');
+  });
+
+  it('结束原因：各框架的单轮结束状态归一，认不准的算 unknown', () => {
+    expect(finishReasonOfTurn('stop')).toBe('normal');
+    expect(finishReasonOfTurn('end_turn')).toBe('normal');
+    expect(finishReasonOfTurn('length')).toBe('truncated');
+    expect(finishReasonOfTurn('max_tokens')).toBe('truncated');
+    expect(finishReasonOfTurn('error')).toBe('error');
+    expect(finishReasonOfTurn('tool-calls')).toBe('unknown');
+    expect(finishReasonOfTurn(null)).toBe('unknown');
   });
 
   it('错误崩溃 → 未完成；已判未完成不被 LLM 正向翻案', () => {
@@ -138,20 +167,6 @@ describe('D1 组合表（三态数据驱动）', () => {
     expect(doc.verdict).toBe('passed');
   });
 
-  it('D1.planReconcile 计划对账：对账率 ≥0.8 → high', async () => {
-    const r = await runItem(input({
-      toolCalls: [
-        tc(0, 0, 'TodoWrite', { todos: [
-          { content: 'edit alpha config file', status: 'completed' },
-          { content: 'run beta checks', status: 'completed' },
-        ] }),
-        tc(1, 1, 'Edit', { file_path: '/alpha/config.c' }, ''),
-        tc(2, 2, 'Bash', { command: 'run beta checks' }, ''),
-      ],
-    }), 'D1.planReconcile');
-    expect(r.verdict).toBe('high');
-    expect(r.value).toBe(1);
-  });
 });
 
 describe('D2 规则层（宁宽：确凿才否决）', () => {
@@ -376,14 +391,14 @@ describe('D3 / D5 / D6 直算层', () => {
     const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'dims-baseline-'));
     process.env.SCORING_BASELINE_DIR = TMP;
     try {
-      // 未设基线：默认 80 分（持平档），公式明标默认
+      // 未设基线：没有比较的依据，不出分（不适用、不算评审缺口），实际用量写进说明
       let r = await runItem(input({
         wire: { dupCopyTokens: 15000, staleResultTokens: 0, requestTokens: 100000 },
       }), 'D5.dup');
-      expect(r.value).toBe(0.15);
-      expect(r.status).toBe('ok');
-      expect(r.baselineScore).toBe(0.8);
-      expect(r.formula).toContain('默认 80');
+      expect(r.status).toBe('not-applicable');
+      expect(r.naKind).toBe('absent');
+      expect(r.note).toContain('还没有设置基线');
+      expect(r.note).toContain('0.15');
 
       // 设基线（样例会话 dup=0.12）：本次 0.15 → 比值 1.25 → (2−1.25)/1.25 = 0.6
       await writeSessionBaseline({
@@ -396,7 +411,7 @@ describe('D3 / D5 / D6 直算层', () => {
       }), 'D5.dup');
       expect(r.status).toBe('ok');
       expect(r.baselineScore).toBe(0.6);
-      expect(r.formula).toContain('比值 1.25');
+      expect(r.formula).toContain('本次是基线的 125%');
       expect(r.formula).toContain('样例会话');
       expect(r.note).toContain('与基线相当');
     } finally {
@@ -845,11 +860,12 @@ describe('D4 轮次比值', () => {
     latencyMs: 0, createdAtISO: null, createdAtTsISO: null, model: null,
   });
 
-  it('计数口径：只数非子代理轮（subagent 轮不进分子）；没有轮 → 无法评判', async () => {
+  it('计数口径：只数非子代理轮（subagent 轮不进分子），没设基线时轮数写进说明；没有轮 → 无法评判', async () => {
     const r = await runItem(input({
       turns: [mkTurn(1), mkTurn(2), mkTurn(3, true), mkTurn(4, true)],
     }), 'D4.turns');
-    expect(r.value).toBe(2);
+    expect(r.status).toBe('not-applicable');
+    expect(r.note).toContain('2 轮');
     const none = await runItem(input({}), 'D4.turns');
     expect(none.status).toBe('not-applicable');
     expect(none.note).toContain('无法评判');
@@ -871,7 +887,7 @@ describe('D4 轮次比值', () => {
       expect(r.baselineScore).toBe(0.6);
       expect(r.formula).toContain('4 轮');
       expect(r.formula).toContain('5 轮');
-      expect(r.formula).toContain('比值 1.25');
+      expect(r.formula).toContain('本次是基线的 125%');
     } finally {
       delete process.env.SCORING_BASELINE_DIR;
       fs.rmSync(TMP, { recursive: true, force: true });
