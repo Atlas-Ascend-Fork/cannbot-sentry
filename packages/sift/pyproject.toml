@@ -28,6 +28,13 @@ sift = "sift.cli:app"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+# 非 .py 的包数据必须逐项声明,否则 wheel 里没有它们——装出来的 sift 能启动,但 report / audit /
+# eval 在读模板或默认配置时才报错。pip / npm(随包发布的就是这个 wheel)两种形态同一份清单。
+"sift.guide" = ["SKILL.md"]
+"sift.config" = ["defaults.yaml"]
+"sift.reporting" = ["templates/*.html"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
