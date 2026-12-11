@@ -48,27 +48,10 @@ esac
 SE_VER="$("$LOCAL_BIN/sift" --version)"
 echo "  sift $SE_VER installed (→ $LOCAL_BIN/sift)"
 
-# --- 2. Install sift-guide for Claude Code ---
+# --- 2. Verify ---
+# sift 每次启动都会把 sift-guide 同步到 Claude Code / opencode 的技能目录,这里不需要单独安装
 echo ""
-echo "[2/3] Installing sift-guide..."
-
-SKILL_SRC="$(dirname "$0")/tools/skills/sift-guide"
-
-# Claude Code
-CC_DIR="${CLAUDE_CODE_SKILLS_DIR:-$HOME/.claude/skills}"
-mkdir -p "$CC_DIR/sift-guide"
-cp "$SKILL_SRC/SKILL.md" "$CC_DIR/sift-guide/SKILL.md"
-echo "  Claude Code:  $CC_DIR/sift-guide/"
-
-# opencode
-OC_DIR="${OPENCODE_SKILLS_DIR:-$HOME/.config/opencode/skills}"
-mkdir -p "$OC_DIR/sift-guide"
-cp "$SKILL_SRC/SKILL.md" "$OC_DIR/sift-guide/SKILL.md"
-echo "  opencode:     $OC_DIR/sift-guide/"
-
-# --- 3. Verify ---
-echo ""
-echo "[3/3] Verifying..."
+echo "[2/2] Verifying..."
 echo "  CLI:     $("$LOCAL_BIN/sift" --version)"
 echo "  Python:  $(python3 --version 2>/dev/null || python --version 2>/dev/null || echo 'not found')"
 

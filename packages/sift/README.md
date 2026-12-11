@@ -33,10 +33,9 @@ bash install.sh     # macOS / Linux
 # install.bat       # Windows
 ```
 
-这会完成三件事：
+这会完成两件事：
 1. 安装 sift CLI(系统 Python 受 PEP 668 限制时——Debian/Ubuntu/WSL2——自动建隔离 `.venv`,并把 `sift` 软链到 `~/.local/bin`)
-2. 将 sift-guide skill 安装到 Claude Code (`~/.claude/skills/`) 和 opencode (`~/.config/opencode/skills/`)
-3. 验证环境
+2. 验证环境(运行 `sift` 时，sift-guide skill 自动同步到 Claude Code (`~/.claude/skills/`) 和 opencode (`~/.config/opencode/skills/`))
 
 ### 手动安装
 
@@ -48,17 +47,8 @@ pip install -e .
 # Debian/Ubuntu/WSL2(PEP 668)报 externally-managed 时,改用 venv:
 #   python3 -m venv .venv && .venv/bin/pip install -e . && ln -sf "$PWD/.venv/bin/sift" ~/.local/bin/sift
 
-# 安装 sift-guide（可选，让 Claude 自动选择评测命令）
-# macOS / Linux:
-mkdir -p ~/.claude/skills/sift-guide ~/.config/opencode/skills/sift-guide
-cp tools/skills/sift-guide/SKILL.md ~/.claude/skills/sift-guide/SKILL.md
-cp tools/skills/sift-guide/SKILL.md ~/.config/opencode/skills/sift-guide/SKILL.md
-
-# Windows:
-if not exist "%USERPROFILE%\.claude\skills\sift-guide" mkdir "%USERPROFILE%\.claude\skills\sift-guide"
-if not exist "%USERPROFILE%\.config\opencode\skills\sift-guide" mkdir "%USERPROFILE%\.config\opencode\skills\sift-guide"
-copy tools\skills\sift-guide\SKILL.md %USERPROFILE%\.claude\skills\sift-guide\SKILL.md
-copy tools\skills\sift-guide\SKILL.md %USERPROFILE%\.config\opencode\skills\sift-guide\SKILL.md
+# 运行一次 sift(例如 sift --version):sift-guide 自动同步到 Claude Code / opencode 的技能目录,
+# 让 agent 认识 sift、在需要时自动选择评测命令
 ```
 
 前置条件：Python 3.10+，Claude Code CLI >= 2.1.0（仅动态评测需要）。

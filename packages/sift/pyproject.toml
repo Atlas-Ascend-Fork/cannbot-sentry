@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sift"
-version = "2.6.0"
+version = "2.7.0"
 description = "Automated evaluation tool for Claude Code Skills"
 requires-python = ">=3.10"
 dependencies = [
@@ -23,7 +23,7 @@ dev = [
 ]
 
 [project.scripts]
-sift = "sift.cli:app"
+sift = "sift.cli.main:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
