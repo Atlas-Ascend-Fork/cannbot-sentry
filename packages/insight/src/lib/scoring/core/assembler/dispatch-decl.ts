@@ -6,15 +6,6 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// Copyright (c) 2025-2026 Huawei Technologies Co., Ltd.
-// This program is free software: you can redistribute it and/or modify it under the terms of
-// CANN Open Software License Agreement Version 2.0 (the "License").
-// Please refer to the License for details. You may not use this file except in compliance with
-// the License.
-// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
-// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
-// See the License in the root of the software repository for the full text of the License.
-
 // 从派发的任务说明里整理验收条件与红线。
 // 工作流把每个任务派给一个会话时，任务说明（该会话收到的第一条用户消息）按固定格式写明这个任务的目标、
 // 做法、验收条件（Acceptance）和范围约束（Out-of-Scope）。数据源没有记录项目说明（系统提示词）时，

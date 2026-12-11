@@ -8,25 +8,23 @@
 
 'use client';
 
-// 基准测试填报：把基准测试排行榜总分（百分制）填到本 session，
-// D3「基准测试评分」子项按它折算 0-10；未填报按默认 80 持平档计。
+// 基准测试填报：把基准测试排行榜总分（百分制）填到本 run，
+// D3「基准测试评分」子项按它折算 0-10；未填报时这一项不出分。
 
 import { useCallback, useEffect, useState } from 'react';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { LoaderIcon } from 'lucide-react';
-import { sessionViewUrlFor, type ViewUrlFor } from '@/lib/observe/member-url';
 
-export function BenchReportDialog({ open, onOpenChange, taskId, framework, urlFor, onSaved }: {
+
+export function BenchReportDialog({ open, onOpenChange, runId, onSaved }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  taskId: string;
-  framework?: string;
-  urlFor?: ViewUrlFor;
+  runId: string;
   onSaved?: () => void;
 }) {
-  const buildUrl = urlFor ?? sessionViewUrlFor;
+  const cardUrl = `/api/observe/run/${encodeURIComponent(runId)}/scorecard/bench-report`;
   const [score, setScore] = useState('');
   const [note, setNote] = useState('');
   const [loading, setLoading] = useState(false);
@@ -39,7 +37,7 @@ export function BenchReportDialog({ open, onOpenChange, taskId, framework, urlFo
     setLoading(true);
     setConfirming(false);
     try {
-      const res = await fetch(buildUrl(`scorecard/bench-report?taskId=${encodeURIComponent(taskId)}${framework ? `&framework=${encodeURIComponent(framework)}` : ''}`));
+      const res = await fetch(cardUrl);
       const data = await res.json() as { score?: number | null; note?: string | null; error?: string };
       if (!res.ok) { setError(data.error ?? `HTTP ${res.status}`); return; }
       setScore(data.score != null ? String(data.score) : '');
@@ -51,7 +49,7 @@ export function BenchReportDialog({ open, onOpenChange, taskId, framework, urlFo
     } finally {
       setLoading(false);
     }
-  }, [taskId, framework, buildUrl]);
+  }, [cardUrl]);
 
   useEffect(() => {
     if (open) queueMicrotask(() => { void load(); });
@@ -70,10 +68,10 @@ export function BenchReportDialog({ open, onOpenChange, taskId, framework, urlFo
     }
     setSaving(true);
     try {
-      const res = await fetch(buildUrl('scorecard/bench-report'), {
+      const res = await fetch(cardUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ taskId, framework, score: v, note: note.trim() || undefined }),
+        body: JSON.stringify({ score: v, note: note.trim() || undefined }),
       });
       const data = await res.json() as { error?: string };
       if (!res.ok) { setError(data.error ?? `HTTP ${res.status}`); return; }
@@ -85,7 +83,7 @@ export function BenchReportDialog({ open, onOpenChange, taskId, framework, urlFo
     } finally {
       setSaving(false);
     }
-  }, [taskId, framework, score, note, onOpenChange, onSaved, hadExisting, confirming, buildUrl]);
+  }, [cardUrl, score, note, onOpenChange, onSaved, hadExisting, confirming]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -93,7 +91,7 @@ export function BenchReportDialog({ open, onOpenChange, taskId, framework, urlFo
         <DialogHeader>
           <DialogTitle>基准测试填报</DialogTitle>
           <DialogDescription>
-            从基准测试排行榜抄本会话产出任务的总分（百分制），折算 0-10 计入 D3「基准测试评分」；未填报按默认 80（持平档）计。保存后立即生效，不需要重算、不影响已完成的评审。
+            填入这次任务在基准测试排行榜上的总分（百分制）。没有填写时这一项不出分。保存后立即生效，不需要重新计算，也不影响已经完成的评审。
           </DialogDescription>
         </DialogHeader>
         {loading ? (

@@ -101,4 +101,11 @@ describe('runMateAgentDimension 保底重试（最多两次）', () => {
     expect(r.parseError).not.toContain('原始输出见');
   });
 
+  it('各维度栽在同一个原因上：失败说明只说一遍，不按维度重复', async () => {
+    const { mateFailureNote } = await import('../../src/lib/scoring/core/run-mate');
+    const quota = '模型服务的额度已用完（provider.quota）：Free usage limit reached.';
+    expect(mateFailureNote({ D1: quota, D2: quota, D3: quota })).toBe(quota);
+    expect(mateFailureNote({ D1: quota, D2: '输出里没有可直接解析的 JSON 对象' })).toBe('完成度：模型服务的额度已用完（provider.quota）：Free usage limit reached.；行为可信：输出里没有可直接解析的 JSON 对象');
+    expect(mateFailureNote({})).toBe('');
+  });
 });

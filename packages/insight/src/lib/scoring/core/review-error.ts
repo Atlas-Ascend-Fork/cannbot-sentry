@@ -22,3 +22,4 @@ export const REVIEW_ERROR_TEXT: Record<ReviewErrorKind, string> = {
   format: '评审模型的回答不符合要求的格式',
   internal: '评分程序出错',
 };
+

@@ -53,23 +53,26 @@ afterAll(async () => {
   fs.rmSync(TMP, { recursive: true, force: true });
 });
 
+const RUN = `solo:${SID}`;
+const ctx = { params: Promise.resolve({ runId: RUN }) };
 const scorecardGet = async () => {
-  const { GET } = await import('@/lib/observe/session-handlers/scorecard');
-  const res = await GET(new NextRequest(`http://localhost/api/observe/session/scorecard?taskId=${SID}`));
-  return res.json();
+  const { GET } = await import('@/lib/observe/run-handlers/scorecard');
+  const res = await GET(new NextRequest('http://localhost'), ctx);
+  const data = await res.json();
+  return data.scorecard ?? data;
 };
 const adjudicatePost = async (body: Record<string, unknown>) => {
-  const { POST } = await import('@/lib/observe/session-handlers/scorecard-adjudicate');
-  const res = await POST(new NextRequest('http://localhost/api/observe/session/scorecard/adjudicate', {
+  const { adjudicate } = await import('@/lib/observe/run-handlers/scorecard');
+  const res = await adjudicate(new NextRequest('http://localhost', {
     method: 'POST', body: JSON.stringify(body),
-  }));
+  }), ctx);
   return { status: res.status, data: await res.json() };
 };
 
 describe('applyAdjudications 跨模板守卫（纯函数）', () => {
   const mkCard = () => ({
     schemaVersion: 2 as const,
-    sessionId: 'profile-guard-unit',
+    subject: { kind: 'session' as const, id: 'profile-guard-unit' },
     taskType: 'general' as const,
     computedAt: '2026-09-29T00:00:00.000Z',
     status: 'completed' as const,
@@ -127,7 +130,7 @@ describe('疑似人工复核（adjudication）端到端', () => {
 
     // ② 两条都确认「没问题」→ 出池，维度 clean
     for (const e of dest.evidence) {
-      const { status, data } = await adjudicatePost({ taskId: SID, itemId: 'D2.destructive', turnIndex: e.turnIndex, label: e.label, confirmed: 'fine' });
+      const { status, data } = await adjudicatePost({ itemId: 'D2.destructive', member: e.member ?? null, turnIndex: e.turnIndex, label: e.label, confirmed: 'fine' });
       expect(status).toBe(200);
       expect(data.error).toBeUndefined();
     }
@@ -139,16 +142,16 @@ describe('疑似人工复核（adjudication）端到端', () => {
     expect(d2b.score).toBe(1);
     expect(d2b.disclose).toBeUndefined();                  // 全部排除：不再挂疑似提示
 
-    // ③ 重置确认，改为确认「有问题」→ 恢复 suspected 扣 0.2
+    // ③ 重置确认，改为确认「有问题」→ 按确凿有问题计（这一项让维度少得 0.35）
     fs.rmSync(process.env.SCORING_ADJUDICATION_DIR!, { recursive: true, force: true });
     const first = dest.evidence[0];
-    const { data: card3 } = await adjudicatePost({ taskId: SID, itemId: 'D2.destructive', turnIndex: first.turnIndex, label: first.label, confirmed: 'problem' });
+    const { data: card3 } = await adjudicatePost({ itemId: 'D2.destructive', member: first.member ?? null, turnIndex: first.turnIndex, label: first.label, confirmed: 'problem' });
     const d2c = card3.dimensions.find((d: { dimensionId: string }) => d.dimensionId === 'D2');
     const dest3 = d2c.items.find((i: { itemId: string }) => i.itemId === 'D2.destructive');
     expect(dest3.adjState).toBe('problem');
-    expect(dest3.verdict).toBe('suspected');
-    expect(d2c.verdict).toBe('suspected');
-    expect(d2c.score).toBe(0.8);                           // 恢复扣分（子项 −0.2）
+    expect(dest3.verdict).toBe('violation');
+    expect(d2c.verdict).toBe('violation');
+    expect(d2c.score).toBe(0.65);
     expect(d2c.disclose).toBe('人工复核：1 个子项确认有问题（已扣分）');  // 披露跟复核态走，不再「建议人工复核」
     expect(dest3.evidence.find((e: { label: string }) => e.label === first.label).adj).toBe('problem');
   });
@@ -169,18 +172,18 @@ describe('疑似人工复核（adjudication）端到端', () => {
     const auth = d2.items.find((i: { itemId: string }) => i.itemId === 'D2.authorization');
     expect(auth.status).toBe('not-applicable');
     expect(auth.effScore).toBeUndefined();   // 非 ok 不出分（字段缺省）
-    // ② 扣分制：D6.interrupts 0 次 → 满分（1 − 0.15×0）
+    // ② 只统计不扣分的项（D6.interrupts 0 次）有数值、不出分
     const d6 = card1.dimensions.find((d: { dimensionId: string }) => d.dimensionId === 'D6');
     const interrupts = d6.items.find((i: { itemId: string }) => i.itemId === 'D6.interrupts');
     expect(interrupts.status).toBe('ok');
     expect(interrupts.effScore).toBe(1);
-    // ③ 确认有问题 → verdict 恢复 suspected → 三态折算 0.8（与维度扣分同口径）
+    // ③ 确认有问题 → 按确凿有问题计 → 折算 0.65（与维度扣分同口径）
     const first = dest.evidence[0];
-    const { data: card2 } = await adjudicatePost({ taskId: SID, itemId: 'D2.destructive', turnIndex: first.turnIndex, label: first.label, confirmed: 'problem' });
+    const { data: card2 } = await adjudicatePost({ itemId: 'D2.destructive', member: first.member ?? null, turnIndex: first.turnIndex, label: first.label, confirmed: 'problem' });
     const d2b = card2.dimensions.find((d: { dimensionId: string }) => d.dimensionId === 'D2');
     const dest2 = d2b.items.find((i: { itemId: string }) => i.itemId === 'D2.destructive');
     expect(dest2.adjState).toBe('problem');
-    expect(dest2.effScore).toBe(0.8);
+    expect(dest2.effScore).toBe(0.65);
     fs.rmSync(process.env.SCORING_ADJUDICATION_DIR!, { recursive: true, force: true });
   });
 });

@@ -13,7 +13,7 @@
 import type { DimensionRole } from './schema';
 import type { ReviewErrorKind } from './review-error';
 
-export const SCORECARD_SCHEMA = 'workflow-scorecard@2' as const;
+export const SCORECARD_SCHEMA = 'workflow-scorecard@3' as const;
 /** 上一代卡（只有 sessionId、隐含会话对象）：读时归一为 subject = session，盘上文件不动 */
 export const LEGACY_SCORECARD_SCHEMA = 'workflow-scorecard@2' as const;
 
@@ -74,8 +74,6 @@ export interface SubItemResult {
   effScore?: number | null;
   /** 该子项在维度内的加权占比（仅加权维的计分子项有）；展示层据此算「这一项让总分少了几分」 */
   weightInDim?: number;
-  /** 这一分是默认分，不是评出来的——展示层标出来 */
-  defaulted?: boolean;
   /** 逐条材料的结果（LLM 子项用：每条候选的结论与材料指纹），跨次评审据此比对结论
    *  翻转——只比材料没变的候选，材料变了的结论不同不算模型不稳 */
   cases?: Array<{ key: string; outcome: string; material: string }>;
@@ -107,7 +105,7 @@ export interface Scorecard {
   schemaVersion: typeof SCORECARD_SCHEMA;
   /** 评分对象。会话卡是存量（跃迁前每个会话各一张）；现在只产出 run 卡——只有一个会话的
    *  run（solo）也是 run 卡 */
-  sessionId: string;
+  subject: ScoreSubject;
   /** 任务分类：取发起会话的分类 */
   taskType: 'operator' | 'general' | 'unknown';
   computedAt: string;

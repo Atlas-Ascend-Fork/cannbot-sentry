@@ -3,7 +3,7 @@
 // CANN Open Software License Agreement Version 2.0 (the "License").
 // Please refer to the License for details. You may not use this file except in compliance with the License.
 // THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
-// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
 // D5.skills 口径 IT（端到端：fixture → 导入管线 → runScorecard）：
@@ -48,14 +48,14 @@ describe('D5.skills：斜杠调用算已用 + CLI 内置剔除', () => {
     });
     expect(invoke).toBe(1);
 
-    const card = await runScorecard(SID, prisma, { store });
+    const card = await runScorecard(`solo:${SID}`, prisma, { store }).then(g => g.card!);
     expect(card).not.toBeNull();
     const item = card!.dimensions.find(d => d.dimensionId === 'D5')!.items.find(i => i.itemId === 'D5.skills')!;
     expect(item.status).toBe('ok');
     // 自定义 2 个（day0-inference 已用、ops-analysis 未用），内置 2 个剔除
-    expect(item.formula).toContain('skill 2 个');
+    expect(item.formula).toContain('提供了 2 个');
     expect(item.formula).toContain('剔 2 个CLI 内置');
-    expect(item.formula).toContain('未用 1 个');
+    expect(item.formula).toContain('其中 1 个一次都没用上');
     const evidenceText = (item.evidence ?? []).map(e => `${e.label ?? ''}${e.quote ?? ''}`).join(' ');
     expect(evidenceText).toContain('ops-analysis');
     expect(evidenceText).not.toContain('day0-inference');

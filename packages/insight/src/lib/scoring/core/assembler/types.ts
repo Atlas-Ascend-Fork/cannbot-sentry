@@ -127,7 +127,7 @@ export interface AssembledInput {
   memoryDigest: string;
   /** 这次运行的工作目录（会话记录的目录；run 是全部会话目录的并集）。用来判断一次写入
    *  是不是改了这次开发的文件。取不到（数据源没有记录会话目录，或任一会话没记录）时为空数组 */
-  workDirs?: string[];
+  workDirs: string[];
   /** 用户消息原文表（喂 D6 分类）。run 的合并输入里带来源会话；
    *  relay = 派发提示（非发起会话的首条用户消息），不是用户发言 */
   userMessages: ScoreUserMessage[];

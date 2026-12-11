@@ -14,10 +14,16 @@ import type { DimensionDefinition, ScoreItemSchema } from '../core/schema';
 import { aggregateCard, aggregateDimension } from '../core/aggregator';
 import { SCORECARD_SCHEMA, type DimensionResult, type Scorecard, type SubItemResult } from '../core/types';
 
-interface MateAgentEvidence {
+export interface MateAgentEvidence {
   turn?: number;
+  /** 证据所在的会话（run：`sessions/` 下的子目录名；不给 = 发起会话） */
+  session?: string;
   note?: string;
   impact?: string;
+  /** 候选复核子项：结论指向候选清单里的哪一条 */
+  index?: number;
+  /** 该子项自己的结论字段（如是否认定有问题、删改的绝对路径），由各子项的汇总步骤读取 */
+  [fact: string]: string | number | boolean | null | undefined;
 }
 export interface MateAgentItem {
   itemId?: string;
@@ -89,7 +95,7 @@ function coerceLlmItem(def: ScoreItemSchema, a: MateAgentItem | undefined): SubI
     value: a.value ?? undefined,
     note: a.note || undefined,
     evidence: (a.evidence ?? [])
-      .map(e => ({ turnIndex: typeof e.turn === 'number' ? e.turn : null, label: e.note ?? '', impact: IMPACT_OF[e.impact ?? ''] }))
+      .map(e => ({ turnIndex: typeof e.turn === 'number' ? e.turn : null, member: e.session || undefined, label: e.note ?? '', impact: IMPACT_OF[e.impact ?? ''] }))
       .filter(e => e.label.length > 0),
   };
 }
@@ -102,7 +108,7 @@ export function mergeMateCard(
   ruleCard: Scorecard,
   mateParsed: MateAgentParsed,
   defs: DimensionDefinition[],
-  sessionMeta: { sessionId?: string; taskType?: Scorecard['taskType']; context?: Scorecard['context'] },
+  sessionMeta: { taskType?: Scorecard['taskType']; context?: Scorecard['context'] },
   review?: Scorecard['review'],
 ): Scorecard {
   // 截断 → 整卡出局：原样返回不合并（aborted 不落盘由 store 保证，前端按「评价中止」呈现）
@@ -124,7 +130,7 @@ export function mergeMateCard(
         if (coerced.status === 'not-applicable') {
           const fallback = ruleDim?.items.find(i => i.itemId === it.id) ?? coerced;
           const why = coerced.note && coerced.note !== '未覆盖' ? `：${coerced.note}` : '';
-          return { ...fallback, note: `Mate 评审未给出该子项${why}`, naKind: coerced.naKind ?? 'gap' };
+          return { ...fallback, note: `评审没有对这一项给出结论${why}`, naKind: coerced.naKind ?? 'gap' };
         }
         return coerced;
       }
@@ -150,7 +156,7 @@ export function mergeMateCard(
   const framework = aggregateCard(dimensions, defs);
   return {
     schemaVersion: SCORECARD_SCHEMA,
-    sessionId: sessionMeta.sessionId ?? ruleCard.sessionId,
+    subject: ruleCard.subject,
     taskType: sessionMeta.taskType ?? ruleCard.taskType,
     computedAt: new Date().toISOString(),
     status: 'completed',

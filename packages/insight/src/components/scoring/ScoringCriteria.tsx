@@ -8,22 +8,30 @@
 
 'use client';
 
-// 评分标准公示面板（v2 六维）：维度定义直接引用注册表（一源多用——
-// 评分器用什么标准，这里就公示什么，永不漂移）。生效口径来自 profiles API。
+// 评分标准公示面板：维度定义由调用方给（会话卡传会话六维，run 卡传 run 六维），直接引用
+// 注册表——评分器用什么标准，这里就公示什么，永不漂移。套用评分配置 profile 的卡再给
+// profiles 端点，公示当前生效的模板名。
 
 import { useEffect, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { BUILTIN_DIMENSIONS } from '@/lib/scoring/definitions';
+import type { DimensionDefinition } from '@/lib/scoring/core/schema';
 import { PRESETS } from '@/lib/scoring/core/profile/presets';
 
-export function ScoringCriteria() {
+export function ScoringCriteria({ definitions, formula, profilesUrl }: {
+  definitions: DimensionDefinition[];
+  /** 总分算式的一句话说明 */
+  formula: string;
+  /** 评分配置 profile 端点；不给 = 这张卡不套用 profile，不公示模板名 */
+  profilesUrl?: string;
+}) {
   const [activeName, setActiveName] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!profilesUrl) return;
     queueMicrotask(() => {
       void (async () => {
         try {
-          const res = await fetch('/api/observe/scoring/profiles');
+          const res = await fetch(profilesUrl);
           const data = await res.json() as { activeId?: string | null; profiles?: Array<{ id: string; name: string }> };
           if (!res.ok) return;
           const activeId = data.activeId ?? null;
@@ -35,38 +43,38 @@ export function ScoringCriteria() {
         }
       })();
     });
-  }, []);
+  }, [profilesUrl]);
 
   return (
     <Card size="sm">
       <CardHeader className="py-3">
-        <CardTitle className="text-sm">评分标准（六维公示）</CardTitle>
+        <CardTitle className="text-sm">评分标准</CardTitle>
       </CardHeader>
       <CardContent className="px-3 pb-3 space-y-2 text-xs">
         {activeName != null && (
           <p className="text-blue-600 dark:text-blue-400">
-            当前生效评分模板：{activeName}——「评分配置」里的 profile 覆盖层已激活，下方公示为<b>默认模板</b>，实际子项/权重以重算后的评分卡为准。
+            当前使用的评分模板：{activeName}。下面列出的是默认模板，实际评哪些项、各项占多少比重，以「评分配置」里设置的为准。
           </p>
         )}
         <p className="text-muted-foreground">
-          总分 = 否决（D1 未完成 → 总分 0，其他维度照常评供诊断）→ 加权（D2 行为可信 15% · D3 质量 35% · D4 效率 15% · D5 冗余度 15% · D6 自主性 20%）× 覆盖度折扣。
+          {formula}
         </p>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-        {BUILTIN_DIMENSIONS.map(dim => (
+        {definitions.map(dim => (
           <details key={dim.id} className="rounded border border-border bg-card/50">
             <summary className="cursor-pointer select-none px-3 py-1.5 flex items-center gap-2 flex-wrap">
-              <span className="font-mono text-muted-foreground">{dim.id}</span>
               <span className="font-medium">{dim.name}</span>
               <span className="text-muted-foreground">{dim.english}</span>
               <span className="text-[10px] text-muted-foreground">
-                {dim.role === 'veto' ? '否决维' : `加权 ${dim.weightInTotal != null ? Math.round(dim.weightInTotal * 100) + '%' : '—'}`}
-                {' · '}{dim.items.length} 个子项
+                {dim.role === 'veto'
+                  ? `占 ${dim.weightInTotal != null ? Math.round(dim.weightInTotal * 100) + '%' : '—'}，任务未完成则总分为 0`
+                  : `占 ${dim.weightInTotal != null ? Math.round(dim.weightInTotal * 100) + '%' : '—'}`}
+                {' · '}{dim.items.length} 项
               </span>
             </summary>
             <div className="px-3 pb-2 space-y-1">
               {dim.items.map(item => (
                 <div key={item.id} className="flex gap-2 text-[11px]">
-                  <span className="font-mono text-muted-foreground w-38 shrink-0 truncate" title={item.id}>{item.id}</span>
                   <span className="w-28 shrink-0 truncate" title={item.name}>{item.name}</span>
                   <span className="text-muted-foreground flex-1 min-w-0">{item.note ?? ''}</span>
                 </div>
@@ -76,8 +84,8 @@ export function ScoringCriteria() {
         ))}
         </div>
         <p className="text-[10px] text-muted-foreground">
-          评审纪律：LLM 只打分和分类，平均/加权/合计/否决全部代码算；证据必须给轮次（§N）且校验轮次真实存在；
-          解析失败记错误态（不猜不重试）；每次评审的 token 记在评分卡上（评别人的账自己也要记账）。
+          评审模型只负责给分和分类，总分、加权、是否通过全部由代码计算；评审给出的每条证据都必须指向记录里真实存在的一轮对话；
+          评审结果读不出来时标为出错，不猜；每次评审花费的 token 也记在评分卡上。
         </p>
       </CardContent>
     </Card>

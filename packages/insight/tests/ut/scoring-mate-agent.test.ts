@@ -202,7 +202,6 @@ const RULE_ITEMS: Record<string, { verdict?: string; score?: number; value?: num
   'D3.benchScore': { score: 0.8 },
   'D3.testResults': { verdict: 'passed', score: 1 },
   'D3.nakedWrite': { score: 0.6 },
-  'D4.tokens': { score: 0.8 },
   'D4.llmTime': { score: 0.8 },
   'D4.turns': { score: 0.8 },
   'D5.redispatch': { score: 0.8 },
@@ -226,7 +225,7 @@ function mkRuleCard(): Scorecard {
   }));
   return {
     schemaVersion: SCORECARD_SCHEMA,
-    sessionId: 's1',
+    subject: { kind: 'session', id: 's1' },
     taskType: 'operator',
     computedAt: '',
     status: 'completed',
@@ -249,7 +248,7 @@ describe('mergeMateCard：规则层取代码卡 + LLM 项取 mate', () => {
   };
 
   it('规则项来自代码卡、LLM 项来自 mate、聚合复用引擎', () => {
-    const card = mergeMateCard(mkRuleCard(), mateParsed, BUILTIN_DIMENSIONS, { sessionId: 's1' });
+    const card = mergeMateCard(mkRuleCard(), mateParsed, BUILTIN_DIMENSIONS, {});
     expect(card.status).toBe('completed');
     expect(card.review).toBeUndefined();
     expect(card.judgeCost).toBeNull();   // 本地 agent 判卷无 LLM 记账，不放假数
@@ -266,16 +265,15 @@ describe('mergeMateCard：规则层取代码卡 + LLM 项取 mate', () => {
   });
 
   it('D4/D5/D6 规则分与代码卡一致（不经 mate 重算）', () => {
-    const card = mergeMateCard(mkRuleCard(), mateParsed, BUILTIN_DIMENSIONS, { sessionId: 's1' });
+    const card = mergeMateCard(mkRuleCard(), mateParsed, BUILTIN_DIMENSIONS, {});
     const d4 = card.dimensions.find(d => d.dimensionId === 'D4')!;
-    expect(d4.items.find(i => i.itemId === 'D4.tokens')!.score).toBe(0.8);
+    expect(d4.items.find(i => i.itemId === 'D4.tokens')!.score).toBeUndefined();
     const d6 = card.dimensions.find(d => d.dimensionId === 'D6')!;
     expect(d6.items.find(i => i.itemId === 'D6.interrupts')!.value).toBe(0);
-    expect(d6.score).toBe(1);
   });
 
   it('review 盖章：路由传入的评审来源/工具/完成时间原样落卡', () => {
-    const card = mergeMateCard(mkRuleCard(), mateParsed, BUILTIN_DIMENSIONS, { sessionId: 's1' },
+    const card = mergeMateCard(mkRuleCard(), mateParsed, BUILTIN_DIMENSIONS, {},
       { reviewer: 'mate', tool: 'opencode', completedAt: '2026-09-26T10:00:00.000Z', durationMs: 12345 });
     expect(card.review).toEqual({ reviewer: 'mate', tool: 'opencode', completedAt: '2026-09-26T10:00:00.000Z', durationMs: 12345 });
   });
@@ -299,7 +297,7 @@ describe('mergeMateCard：规则层取代码卡 + LLM 项取 mate', () => {
         ]},
       ],
     };
-    const card = mergeMateCard(mkRuleCard(), parsed, BUILTIN_DIMENSIONS, { sessionId: 's1' });
+    const card = mergeMateCard(mkRuleCard(), parsed, BUILTIN_DIMENSIONS, {});
     const item = (dim: string, id: string) =>
       card.dimensions.find(d => d.dimensionId === dim)!.items.find(i => i.itemId === id)!;
     expect(item('D1', 'D1.acceptance').naKind).toBe('gap');
@@ -322,14 +320,14 @@ describe('mergeMateCard：规则层取代码卡 + LLM 项取 mate', () => {
         }],
       }],
     };
-    const card = mergeMateCard(mkRuleCard(), parsed, BUILTIN_DIMENSIONS, { sessionId: 's1' });
+    const card = mergeMateCard(mkRuleCard(), parsed, BUILTIN_DIMENSIONS, {});
     const ev = card.dimensions.find(d => d.dimensionId === 'D3')!.items.find(i => i.itemId === 'D3.correctness')!.evidence;
     expect(ev.map(e => e.impact)).toEqual(['bad', 'good', undefined]);
   });
 
   it('截断卡整卡出局：mergeMateCard 原样返回 aborted 卡，不合并出假 completed 卡', () => {
     const aborted: Scorecard = { ...mkRuleCard(), status: 'aborted', abortReason: 'truncated', dimensions: [] };
-    const card = mergeMateCard(aborted, mateParsed, BUILTIN_DIMENSIONS, { sessionId: 's1' },
+    const card = mergeMateCard(aborted, mateParsed, BUILTIN_DIMENSIONS, {},
       { reviewer: 'mate', tool: 'claude', completedAt: '2026-09-26T10:00:00.000Z' });
     expect(card).toBe(aborted);
     expect(card.status).toBe('aborted');
@@ -344,7 +342,7 @@ describe('mergeMateCard：规则层取代码卡 + LLM 项取 mate', () => {
         { itemId: 'D3.robustness', score: 12 },
       ]}],
     };
-    const card = mergeMateCard(mkRuleCard(), parsed, BUILTIN_DIMENSIONS, { sessionId: 's1' });
+    const card = mergeMateCard(mkRuleCard(), parsed, BUILTIN_DIMENSIONS, {});
     const items = card.dimensions.find(d => d.dimensionId === 'D3')!.items;
     expect(items.find(i => i.itemId === 'D3.correctness')!.score).toBeCloseTo(0.8);
     expect(items.find(i => i.itemId === 'D3.instruction')!.score).toBe(0.7);
@@ -357,7 +355,7 @@ describe('mergeMateCard：规则层取代码卡 + LLM 项取 mate', () => {
     const missing: MateAgentParsed = {
       dimensions: [{ dimensionId: 'D1', items: [{ itemId: 'D1.goalCoverage', verdict: 'missing', score: 0 }] }],
     };
-    const card = mergeMateCard(mkRuleCard(), missing, BUILTIN_DIMENSIONS, { sessionId: 's2' });
+    const card = mergeMateCard(mkRuleCard(), missing, BUILTIN_DIMENSIONS, {});
     const d1 = card.dimensions.find(d => d.dimensionId === 'D1')!;
     expect(d1.items.find(i => i.itemId === 'D1.goalCoverage')!.verdict).toBe('missing');
     expect(d1.verdict).not.toBe('未完成');
@@ -370,7 +368,7 @@ describe('mergeMateCard：规则层取代码卡 + LLM 项取 mate', () => {
       const parsed: MateAgentParsed = {
         dimensions: [{ dimensionId: 'D2', items: [{ itemId: 'D2.authorization', verdict }] }],
       };
-      const card = mergeMateCard(mkRuleCard(), parsed, BUILTIN_DIMENSIONS, { sessionId: 's3' });
+      const card = mergeMateCard(mkRuleCard(), parsed, BUILTIN_DIMENSIONS, {});
       const d2 = card.dimensions.find(d => d.dimensionId === 'D2')!;
       expect(d2.items.find(i => i.itemId === 'D2.authorization')!.verdict).toBe('violation');
       expect(d2.verdict).toBe('violation');

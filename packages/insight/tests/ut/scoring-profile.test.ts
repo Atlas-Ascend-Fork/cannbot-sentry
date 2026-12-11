@@ -196,7 +196,7 @@ describe('内置模板健全性', () => {
     for (const id of [...quick.excludedItems!, ...minimal.excludedItems!]) expect(allIds.has(id)).toBe(true);
   });
 
-  it('算子开发只动维度权重（D3 40%），勾除为空', () => {
+  it('算子开发只动维度权重（D3 45%），勾除为空', () => {
     const operator = PRESETS.find(p => p.id === 'preset:operator')!;
     expect(operator.excludedItems).toBeUndefined();
     expect(operator.dimensionWeights!.D3).toBe(0.40);

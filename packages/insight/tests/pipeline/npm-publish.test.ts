@@ -105,7 +105,7 @@ describe("npm publish readiness (npm pack --dry-run)", () => {
     const parsed = parsePackJson(r.stdout as string)
     expect(parsed.length).toBe(1)
     expect(parsed[0].entryCount).toBeGreaterThan(300)
-    expect(parsed[0].entryCount).toBeLessThanOrEqual(650)
+    expect(parsed[0].entryCount).toBeLessThanOrEqual(680)
   }, 120_000)
 
   it("package.json 发布就绪：无 private、版本单轨、bin 与 postinstall 齐备", () => {

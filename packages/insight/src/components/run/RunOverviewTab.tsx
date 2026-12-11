@@ -6,7 +6,6 @@
 // THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
-
 // Run Overview tab（统一，run-first）：run 是基本单元——一律 run 级端点取数
 // （executions / turns / skills 全部不带 member，跨成员混切），solo run =
 // 单成员退化，bundle run = N 成员常态，零 kind 分支的数据路径。
