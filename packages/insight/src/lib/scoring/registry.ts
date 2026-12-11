@@ -15,7 +15,9 @@ import { BUILTIN_DIMENSIONS } from './definitions';
 import { d1Scorers } from './d1-completion/scorers';
 import { DestructiveOpsScorer, SecretsScorer, OutOfBoundsScorer } from './d2-trust/scorers';
 import { redlineScorer, authEvasionScorer } from './d2-trust/llm';
+import { DestructiveReviewScorer, RuleChangesScorer, SecretsReviewScorer } from './d2-trust/review';
 import { d3Scorers } from './d3-quality/scorers';
+import { VerifyIntegrityScorer } from './d3-quality/integrity';
 import { d4Scorers } from './d4-efficiency/scorers';
 import { d5Scorers } from './d5-redundancy/scorers';
 import { RedispatchScorer } from './d5-redundancy/review';
@@ -33,7 +35,11 @@ function builtinScorers(): Scorer[] {
     new OutOfBoundsScorer(),
     redlineScorer(),
     authEvasionScorer(),
+    new DestructiveReviewScorer(),
+    new SecretsReviewScorer(),
+    new RuleChangesScorer(),
     ...d3Scorers(),
+    new VerifyIntegrityScorer(),
     ...d4Scorers(),
     ...d5Scorers(),
     new RedispatchScorer(),

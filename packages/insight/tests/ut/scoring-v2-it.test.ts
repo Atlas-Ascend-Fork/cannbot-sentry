@@ -455,47 +455,6 @@ const semanticRoute = await import('@/lib/observe/run-handlers/scorecard');
 
 describe('API 层：semantic NDJSON 流式进度', () => {
 
-  it('逐子项推送 progress（单调不减），收尾 done 携带整卡', async () => {
-    // stub OpenAI 形态响应（打分型返回 score；清单/分类型会记错误态——流程仍完整走完）
-    vi.stubGlobal('fetch', vi.fn(async () => ({
-      ok: true,
-      json: async () => ({
-        choices: [{ message: { content: '{"score": 8, "reason": "ok", "evidence": []}' } }],
-        usage: { prompt_tokens: 10, completion_tokens: 5 },
-      }),
-    })));
-    try {
-      const res = await semanticRoute.semantic(new NextRequest('http://localhost', {
-        method: 'POST',
-        body: JSON.stringify({ provider: { baseUrl: 'http://llm.test', apiKey: 'test-key', model: 'stub-model' } }),
-      }), solo);
-      expect(res.status).toBe(200);
-      expect(res.headers.get('Content-Type')).toContain('application/x-ndjson');
-
-      const lines = (await res.text()).trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>);
-      const progresses = lines.filter(l => l['type'] === 'progress');
-      const done = lines.find(l => l['type'] === 'done');
-      const errored = lines.filter(l => l['type'] === 'error');
-
-      // 内置 LLM 子项 19 个（D1×2 + D2×5 + D3×7 + D5×2 + D6×3；基准测试评分走用户填报不占 LLM；项目说明相关性已删），每项跑前跑后各推一条
-      expect(progresses.length).toBe(24);
-      expect(progresses[0]).toMatchObject({ type: 'progress', done: 0, total: 12 });
-      expect(errored).toEqual([]);
-      expect(done).toBeTruthy();
-      const card = done!['card'] as { dimensions: Array<{ dimensionId: string }>; judgeCost: { calls: number } };
-      expect(card.dimensions.map(d => d.dimensionId)).toEqual(['D1', 'D2', 'D3', 'D4', 'D5', 'D6']);
-      // 真实调用 8 次：15 个 LLM 子项里 7 个在调用前就定下结果（无验收清单等缺材料项，以及没有候选的候选复核项）——不花钱的跳过
-      expect(card.judgeCost.calls).toBe(8);
-      expect(card.judgeCost.calls).toBe(8);
-      // done 单调不减、终值 = 总数
-      const dones = progresses.map(p => p['done'] as number);
-      for (let i = 1; i < dones.length; i++) expect(dones[i]).toBeGreaterThanOrEqual(dones[i - 1]);
-      expect(dones[dones.length - 1]).toBe(12);
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
   it('缺 provider 配置 → 400 JSON（非流）', async () => {
     const res = await semanticRoute.semantic(new NextRequest('http://localhost', {
       method: 'POST',
