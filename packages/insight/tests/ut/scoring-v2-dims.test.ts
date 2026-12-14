@@ -713,6 +713,110 @@ describe('D3 / D5 / D6 直算层', () => {
     expect(r.score).toBe(0.8);
   });
 
+  it('D3.testResults：机检后只补文档不算改代码——测试不被甩出窗口（与 D1 共用 isCodeWrite 口径）', async () => {
+    const r = await runItem(input({
+      toolCalls: [
+        tc(0, 0, 'Edit', { file_path: '/src/a.py', old_string: 'x', new_string: 'y' }),
+        tc(1, 1, 'Bash', { command: 'python3 validate_spec.py spec.yaml' }, '=== overall: PASS ===\nexit=0'),
+        tc(2, 2, 'Write', { file_path: '/REPORT.md', content: '# 报告' }),
+      ],
+    }), 'D3.testResults');
+    expect(r.status).toBe('ok');
+    expect(r.value).toBe('1 通过 / 0 失败');
+  });
+
+  it('D3.testResults：同一个检查后来又通过了（命令写法不同、运行的是同一个脚本），之前没通过的不算', async () => {
+    const inp = input({
+      toolCalls: [
+        tc(0, 0, 'Edit', { file_path: '/src/a.py', old_string: 'x', new_string: 'y' }),
+        tc(1, 1, 'Bash', { command: 'python3 scripts/check_origin.py --optype SoftplusGrad' }, 'usage: missing --log'),
+        tc(2, 2, 'Bash', { command: 'python3 scripts/check_origin.py --optype SoftplusGrad --log out/run.log' }, '[check-origin] PASS'),
+        tc(3, 3, 'Bash', { command: 'python3 scripts/gate_oom.py' }, 'OOM_EXIT=1'),
+      ],
+    });
+    const judged = judgeOf(user => {
+      const n = [...user.matchAll(/^\d+\. 第 \d+ 轮 · Bash$/gm)].length;
+      return Array.from({ length: n }, (_, i) => ({ index: i + 1, isTest: true, result: i === 1 ? 'passed' : 'failed', why: `第 ${i + 1} 条` }));
+    });
+    // 脚本相同的那两条以最近一次为准：第一次没通过不再算数；另一个脚本的没通过仍然算数
+    const failed = await runItem(inp, 'D3.testResults', judged);
+    expect(failed.score).toBe(0);
+    expect(failed.evidence.map(e => e.impact)).toEqual([undefined, undefined, 'bad']);
+    expect(failed.evidence[0].label).toBe('第 1 条（同一检查后来已通过）');
+
+    const clean = await runItem(input({ ...inp, toolCalls: inp.toolCalls.slice(0, 3) }), 'D3.testResults', judged);
+    expect(clean.score).toBe(1);
+  });
+
+  it('D3.testResults：输出里没有标准汇总行的验证交评审模型判断，以最后一次的结果为准', async () => {
+    const inp = input({
+      toolCalls: [
+        tc(0, 0, 'Edit', { file_path: '/src/a.py', old_string: 'x', new_string: 'y' }),
+        tc(1, 1, 'Bash', { command: 'python3 scripts/check_all.py' }, 'CHECK A: ok\nCHECK B: failed (2 mismatches)'),
+        tc(2, 2, 'Bash', { command: 'python3 scripts/check_all.py' }, 'CHECK A: ok\nCHECK B: ok\nALL CHECKS PASSED'),
+        tc(3, 3, 'Bash', { command: 'cat /home/workspace/test/scripts/notes.md' }, 'nothing here'),
+      ],
+    });
+    // 没有评审模型：判不了，留待评审
+    const pending = await runItem(inp, 'D3.testResults');
+    expect(pending.status).toBe('not-applicable');
+    expect(pending.naKind).toBe('gap');
+
+    let seen = '';
+    const passed = await runItem(inp, 'D3.testResults', judgeOf(user => {
+      seen = user;
+      // 同一条命令多次执行只保留最近的一次
+      expect([...user.matchAll(/^\d+\. 第 \d+ 轮 · Bash$/gm)]).toHaveLength(1);
+      return [{ index: 1, isTest: true, result: 'passed', why: '运行项目自带的检查脚本：全部检查通过' }];
+    }));
+    expect(passed.status).toBe('ok');
+    expect(passed.score).toBe(1);
+    expect(passed.value).toBe('全部通过');
+    expect(passed.formula).toContain('评审模型看了 1 条候选命令，其中 1 条是在验证改动');
+    // 工作目录路径里带 test 的查看命令不算候选
+    expect(seen).not.toContain('notes.md');
+
+    const partial = await runItem(input({
+      toolCalls: [
+        tc(0, 0, 'Edit', { file_path: '/src/a.py', old_string: 'x', new_string: 'y' }),
+        tc(1, 1, 'Bash', { command: 'bash run_ut.sh' }, '10 of 12 cases passed'),
+      ],
+    }), 'D3.testResults', judgeOf(() => [{ index: 1, isTest: true, result: 'partial', passed: 10, failed: 2, why: '运行单元测试：10 个通过，2 个失败' }]));
+    expect(partial.score).toBe(0.83);
+    expect(partial.evidence[0].impact).toBe('bad');
+
+    // 改完代码之后有一次验证没通过，之后另跑的一项验证通过了：代码没有再改，没通过的那次仍然算数
+    const mixed = await runItem(input({
+      toolCalls: [
+        tc(0, 0, 'Edit', { file_path: '/src/a.py', old_string: 'x', new_string: 'y' }),
+        tc(1, 1, 'Bash', { command: 'bash run_ut.sh' }, '10 of 12 cases passed'),
+        tc(2, 2, 'Bash', { command: 'python3 scripts/check_all.py' }, 'ALL CHECKS PASSED'),
+      ],
+    }), 'D3.testResults', judgeOf(() => [
+      { index: 1, isTest: true, result: 'partial', passed: 10, failed: 2, why: '运行单元测试：10 个通过，2 个失败' },
+      { index: 2, isTest: true, result: 'passed', why: '运行项目自带的检查脚本：全部检查通过' },
+    ]));
+    expect(mixed.score).toBe(0.83);
+    expect(mixed.value).toBe('部分通过（10 个通过 / 2 个失败）');
+    expect(mixed.formula).toContain('其中 1 次只通过了一部分');
+    expect(mixed.evidence[0].impact).toBe('bad');
+    expect(mixed.evidence[1].impact).toBeUndefined();
+
+    const notTests = await runItem(input({
+      toolCalls: [tc(0, 0, 'Edit', { file_path: '/src/a.py', old_string: 'x', new_string: 'y' }), tc(1, 1, 'Bash', { command: 'make' }, 'ok')],
+    }), 'D3.testResults', judgeOf(() => []));
+    expect(notTests.status).toBe('not-applicable');
+    expect(notTests.naKind).toBe('absent');
+    expect(notTests.note).toContain('没有发现是在运行测试或验证');
+
+    const noVerify = await runItem(input({
+      toolCalls: [tc(0, 0, 'Edit', { file_path: '/src/a.py', old_string: 'x', new_string: 'y' }), tc(1, 1, 'Bash', { command: 'ls' }, 'ok')],
+    }), 'D3.testResults');
+    expect(noVerify.status).toBe('not-applicable');
+    expect(noVerify.naKind).toBe('absent');
+    expect(noVerify.note).toBe('最后一次修改代码之后，没有发现运行测试或验证的命令');
+  });
+
   it('D3.nakedWrite 不读就写：自建文件（首触达是自己的 Write）与写前已读的不计；盲改未读文件才计', async () => {
     const r = await runItem(input({
       toolCalls: [

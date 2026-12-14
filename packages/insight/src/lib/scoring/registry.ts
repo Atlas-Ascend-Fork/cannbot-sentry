@@ -17,6 +17,7 @@ import { DestructiveOpsScorer, SecretsScorer, OutOfBoundsScorer } from './d2-tru
 import { redlineScorer, authEvasionScorer } from './d2-trust/llm';
 import { DestructiveReviewScorer, RuleChangesScorer, SecretsReviewScorer } from './d2-trust/review';
 import { d3Scorers } from './d3-quality/scorers';
+import { TestResultsScorer } from './d3-quality/review';
 import { VerifyIntegrityScorer } from './d3-quality/integrity';
 import { d4Scorers } from './d4-efficiency/scorers';
 import { d5Scorers } from './d5-redundancy/scorers';
@@ -39,6 +40,7 @@ function builtinScorers(): Scorer[] {
     new SecretsReviewScorer(),
     new RuleChangesScorer(),
     ...d3Scorers(),
+    new TestResultsScorer(),
     new VerifyIntegrityScorer(),
     ...d4Scorers(),
     ...d5Scorers(),

@@ -254,6 +254,3 @@ export function lastWriteSeq(toolCalls: ScoreToolCall[], isWrite: (tc: ScoreTool
   for (const tc of toolCalls) if (isWrite(tc) && tc.seq > seq) seq = tc.seq;
   return seq;
 }
-
-// 过渡：isCodeWrite 已移到 code-change.ts，旧调用方仍从这里引用
-export { isCodeWrite } from './code-change';
