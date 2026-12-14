@@ -151,8 +151,9 @@ describe('激活 quick → runScorecard 体现', () => {
     await ACTIVATE('preset:operator');
     const card = await runScorecard(`solo:${SID}`, prisma, { store }).then(g => g.card!);
     expect(card!.framework.profile).toEqual({ id: 'preset:operator', name: '算子开发' });
-    expect(card!.framework.weightsUsed['D3']).toBeCloseTo(0.40, 2); // 0.40 ÷ 0.90
-    expect(card!.framework.weightsUsed['D1']).toBeCloseTo(0.10, 2); // 0.10 ÷ 0.90
+    expect(card!.framework.weightsUsed['D6']).toBeUndefined();     // 规则项只统计不扣分，没评审时这一维不出分
+    expect(card!.framework.weightsUsed['D3']).toBeCloseTo(0.44, 2); // 0.40 ÷ 0.90
+    expect(card!.framework.weightsUsed['D1']).toBeCloseTo(0.11, 2); // 0.10 ÷ 0.90
   });
 
   it('删激活的用户配置回落默认；删模板 400', async () => {

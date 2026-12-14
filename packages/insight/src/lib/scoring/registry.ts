@@ -23,6 +23,7 @@ import { d4Scorers } from './d4-efficiency/scorers';
 import { d5Scorers } from './d5-redundancy/scorers';
 import { RedispatchScorer } from './d5-redundancy/review';
 import { d6Scorers } from './d6-autonomy/scorers';
+import { ProgressReportScorer, StalledScorer } from './d6-autonomy/review';
 import { loadUserDefinitions, userDimensionToDef, userDimensionScorers } from './user/loader';
 import { applyProfile } from './core/profile/apply';
 import { VETO_VERDICTS } from './core/aggregator';
@@ -46,6 +47,8 @@ function builtinScorers(): Scorer[] {
     ...d5Scorers(),
     new RedispatchScorer(),
     ...d6Scorers(),
+    new StalledScorer(),
+    new ProgressReportScorer(),
   ];
 }
 

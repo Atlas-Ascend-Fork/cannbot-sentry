@@ -176,7 +176,7 @@ describe('疑似人工复核（adjudication）端到端', () => {
     const d6 = card1.dimensions.find((d: { dimensionId: string }) => d.dimensionId === 'D6');
     const interrupts = d6.items.find((i: { itemId: string }) => i.itemId === 'D6.interrupts');
     expect(interrupts.status).toBe('ok');
-    expect(interrupts.effScore).toBe(1);
+    expect(interrupts.effScore).toBeUndefined();
     // ③ 确认有问题 → 按确凿有问题计 → 折算 0.65（与维度扣分同口径）
     const first = dest.evidence[0];
     const { data: card2 } = await adjudicatePost({ itemId: 'D2.destructive', member: first.member ?? null, turnIndex: first.turnIndex, label: first.label, confirmed: 'problem' });

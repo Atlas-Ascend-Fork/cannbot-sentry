@@ -270,6 +270,8 @@ describe('mergeMateCard：规则层取代码卡 + LLM 项取 mate', () => {
     expect(d4.items.find(i => i.itemId === 'D4.tokens')!.score).toBeUndefined();
     const d6 = card.dimensions.find(d => d.dimensionId === 'D6')!;
     expect(d6.items.find(i => i.itemId === 'D6.interrupts')!.value).toBe(0);
+    // D6 的规则项只统计不扣分，没有评审结论时这一维不出分
+    expect(d6.score).toBeUndefined();
   });
 
   it('review 盖章：路由传入的评审来源/工具/完成时间原样落卡', () => {

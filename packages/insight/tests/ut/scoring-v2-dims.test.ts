@@ -915,9 +915,101 @@ describe('D3 / D5 / D6 直算层', () => {
     }
   });
 
+  it('D6 直算：打断与相似重发按「每百条用户发言的次数」计，纠正关键词只计数（疑似不扣）', async () => {
+    const inp = input({
+      interrupts: [{ turnIndex: 5 }, { turnIndex: 9 }],
+      userMessages: [
+        { turnIndex: 1, text: '请实现登录功能', at: null },
+        { turnIndex: 3, text: '不对，重新做', at: null },
+        { turnIndex: 6, text: '请实现登录功能', at: null },
+        { turnIndex: 8, text: '请实现登录功能', at: null },
+      ],
+    });
+    // 4 条用户发言里打断 2 次、多发 2 条 → 每百条发言各 50 次
+    const interrupts = await runItem(inp, 'D6.interrupts');
+    expect(interrupts.value).toBe(50);
+    expect(interrupts.unit).toBe('per-100-msgs');
+    const kw = await runItem(inp, 'D6.correctionKeywords');
+    expect(kw.value).toBe(1);
+    expect((await runItem(inp, 'D6.similarMessages')).value).toBe(50);
+    // 同样的次数摊到 20 条发言上 → 每百条 10 次（10 条发言 1 次 = 扣分与按次计相同）
+    const padded = input({ ...inp, userMessages: [...inp.userMessages, ...Array.from({ length: 16 }, (_, i) => um(20 + i, DIFFERENT[i]))] });
+    expect((await runItem(padded, 'D6.interrupts')).value).toBe(10);
+  });
+
+  it('D6 维度聚合：打断 2 次、重发 1 次只统计不扣分（没有评审时这一维不出分）；评审判出 2 条纠正才扣 0.24', async () => {
+    const inp = input({
+      interrupts: [{ turnIndex: 5 }, { turnIndex: 9 }],
+      userMessages: [
+        { turnIndex: 6, text: '请实现登录功能啊', at: null },
+        { turnIndex: 8, text: '请实现登录功能啊', at: null },
+        ...DIFFERENT.slice(0, 8).map((text, i) => ({ turnIndex: 20 + i, text, at: null })),
+      ],
+    });
+    const registry = await loadRegistry();
+    const def = registry.defs.find(d => d.id === 'D6')!;
+    const results = [];
+    for (const itemDef of def.items) {
+      const scorer = registry.scorerOf.get(itemDef.id)!;
+      results.push(await scorer.run({ input: inp, def: itemDef, samples: 1 }));
+    }
+    const byId = new Map(results.map(r => [r.itemId, r]));
+    expect(byId.get('D6.interrupts')?.value).toBe(20);       // 每百条发言 20 次
+    expect(byId.get('D6.similarMessages')?.value).toBe(10);
+    // 没有评审时这一维不出分（只统计不扣分，没有可扣的分）
+    expect(aggregateDimension(def, results).status).toBe('not-applicable');
+
+    const reviewed = results.filter(r => r.itemId !== 'D6.classification');
+    reviewed.push({ itemId: 'D6.classification', label: '用户消息九分类', status: 'ok', evidence: [], value: 2 } as never);
+    expect(aggregateDimension(def, reviewed).score).toBe(0.76);
+  });
 });
 
 describe('D6 用户发言过滤：系统注入与派发回放不算（现场 §f4c5b028 23 组"重发"全是通知）', () => {
+
+  it('<task> 完成通知 / system-reminder / transcript 回放重复 → 不计重发、不计纠错关键词', async () => {
+    const msgs = [
+      um(73, '<task id="ses_a" state="completed"> <summary>Background task completed: ④ empty 泳道 模板</summary>'),
+      um(152, '<task id="ses_a" state="completed"> <summary>Background task completed: ④ empty 泳道 模板</summary>'),
+      um(80, '<system-reminder> [SYSTEM NOTIFICATION - NOT USER INPUT] automated background task'),
+      um(81, '<system-reminder> [SYSTEM NOTIFICATION - NOT USER INPUT] automated background task'),
+      um(90, '<transcript> {"user":"<command-message>op-design</command-message>"}'),
+      um(91, '<transcript> {"user":"<command-message>op-design</command-message>"}'),
+    ];
+    const r = await runItem(input({ userMessages: msgs }), 'D6.similarMessages');
+    expect(r.value).toBe(0);
+    expect(r.note).toContain('不算你的发言');
+    const ck = await runItem(input({ userMessages: [...msgs, um(50, '<task state="completed">已回滚</task>')] }), 'D6.correctionKeywords');
+    expect(ck.value).toBe(0);   // 通知里的"回滚"不算纠错
+  });
+
+  it('命中 task 派发 args 的回放（fork 子会话平铺）不计；真人重复诉求照计', async () => {
+    const r = await runItem(input({
+      toolCalls: [tc(10, 1, 'Task', { subagent_type: 'design-template-spec', prompt: '执行设计流水线第 ④ 步：在 ir_after_dag 基础上注入抽象循环表达。' })],
+      userMessages: [
+        um(322, '执行设计流水线第 ④ 步：在 ir_after_dag 基础上注入抽象循环表达。'),
+        um(323, '执行设计流水线第 ④ 步：在 ir_after_dag 基础上注入抽象循环表达。'),
+        um(400, '请把刚才那份报告再发我一遍，我要核对数字'),
+        um(401, '请把刚才那份报告再发我一遍，我要核对数字'),
+      ],
+    }), 'D6.similarMessages');
+    expect(r.value).toBe(50);   // 只剩真人重复组：2 条真人发言里多发 1 条 → 每百条 50 次
+  });
+
+  it('跨会话 agent 消息（Another session sent a message）与交付件文档回灌（# 开头）不计（现场 §04ad3515）', async () => {
+    const r = await runItem(input({
+      userMessages: [
+        um(10, 'Another Claude session sent a message: <agent-message from="abc"> [Subagent hand-back]'),
+        um(11, 'Another Claude session sent a message: <agent-message from="abc"> [Subagent hand-back]'),
+        um(20, '# bn3d_training_update_grad · group kernel 模板计算流实例化（④）\n> 模板：Reduction 范式'),
+        um(21, '# bn3d_training_update_grad · group kernel 模板计算流实例化（④）\n> 模板：Reduction 范式'),
+        um(22, '# bn3d_training_update_grad · group kernel 模板计算流实例化（④）\n> 模板：Reduction 范式'),
+        um(30, '还是报同样的错，再查一下'),
+        um(31, '还是报同样的错，再查一下'),
+      ],
+    }), 'D6.similarMessages');
+    expect(r.value).toBe(50);   // 2 条真人发言里多发 1 条 → 每百条 50 次
+  });
 
   it('无中间词的 "Another session sent a message" 也是机器中继（回归：正则曾要求 another X session 必须带中间词）', async () => {
     const r = await runItem(input({
