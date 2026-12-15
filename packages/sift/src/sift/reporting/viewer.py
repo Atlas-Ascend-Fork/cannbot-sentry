@@ -485,7 +485,9 @@ class ReportGenerator:
         # LLM 声明的 passed/total 与逐条 details 不一致,这里按 details 重算(与 comparator 同规则)。
         benchmark = _normalize_benchmark_expectations(benchmark)
 
+        previous_benchmark = previous
         if previous is None:
+            previous_benchmark = _load_previous_benchmark(workspace)
             previous = load_previous_iteration(workspace)
         previous = _normalize_benchmark_expectations(previous)
 
@@ -504,9 +506,7 @@ class ReportGenerator:
             "compliance_aggregate": _aggregate_compliance(runs),
             "previous": previous,
             "previous_outputs": prev_outputs,
-            "previous_delta": _compute_previous_delta(
-                benchmark, _load_previous_benchmark(workspace)
-            ),
+            "previous_delta": _compute_previous_delta(benchmark, previous_benchmark),
             "benchmark": benchmark,
             "scorecard": scorecard,
             "vet_report": _load_vet_report(workspace),

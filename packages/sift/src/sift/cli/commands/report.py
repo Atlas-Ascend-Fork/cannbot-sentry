@@ -82,7 +82,11 @@ def report(
         if prev_data is None:
             try:
                 prev_runs_data = json.loads(previous.read_text(encoding="utf-8"))
-                prev_data = {"runs": prev_runs_data.get("runs", [])}
+                prev_data = {
+                    key: prev_runs_data[key]
+                    for key in ("runs", "run_summary", "metadata", "comparison_summary")
+                    if key in prev_runs_data
+                }
             except Exception:
                 logging.getLogger(__name__).debug("Optional operation failed; continuing with fallback", exc_info=True)
 
