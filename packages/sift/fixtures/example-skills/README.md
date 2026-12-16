@@ -220,4 +220,4 @@ sift init fixtures/example-skills/log-error-analyzer/ \
 
 > **预期(这个 demo 验的是"切分互不混入",不是确定性违规)**:每个 skill 的报告**只反映自己被调用那几段**——log-error-analyzer 的报告不提 `src/*.py` / CHANGELOG;code-review-auditor 的不提 `logs/*.log`;**子 agent 里那次 code-review-auditor 调用切到子 agent 返回,不污染主 agent 的 log-error-analyzer 归属**(scope-aware 切分的关键)。transcript 里各 skill 产物刻意不完美,但能否被抓取决于 auditor 判定层(这几个 skill 的输出要求是散文 / OUTPUT 检查对措辞不对文件,故多为 LLM 辅助判定、非确定性)——本 demo 的核心是**切片纯度**,不是"违规必抓"。归段细节(scope-aware / 子 agent 作用域 / 两限制)见 [reference 的 audit 段](../../docs/sift-reference.md)。
 
-> analyze / vet 默认只终端输出(显式 `-o` 才落盘);run 默认产齐 benchmark + scorecard + vet-report 到 `output/iteration-1/`,随后 `sift report output/iteration-1/` 出自包含 HTML 报告。完整命令参考 [sift-guide](../../tools/skills/sift-guide/SKILL.md)。
+> analyze / vet 默认只终端输出(显式 `-o` 才落盘);run 默认产齐 benchmark + scorecard + vet-report 到 `output/iteration-1/`,随后 `sift report output/iteration-1/` 出自包含 HTML 报告。完整命令参考 [sift-guide](../../src/sift/guide/SKILL.md)。
