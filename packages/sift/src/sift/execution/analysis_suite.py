@@ -13,6 +13,7 @@ import logging
 import time
 from pathlib import Path
 
+from sift.execution.run_paths import paired_runs
 from sift.models import AnalysisResult, BenchmarkData
 from sift.scoring.prompts import ComparisonAnalysisInput
 from sift.text_output import write_text
@@ -67,29 +68,22 @@ def run_comparison_analysis(
         return None
     winner_label, valid_winners, with_cnt, without_cnt = majority
 
-    ws_runs = _comparison_run_paths(iteration_dir / "with_skill")
-    wos_runs = _comparison_run_paths(iteration_dir / "without_skill")
-    if not ws_runs or not wos_runs:
+    pairs = paired_runs(iteration_dir / "with_skill", iteration_dir / "without_skill")
+    # run_comparisons 按配对顺序返回结果。配对数变化后，不能再按下标定位原轮次。
+    if len(pairs) != len(benchmark.comparisons):
         return None
-
-    ws_transcript = _load_transcript(ws_runs[0])
-    wos_transcript = _load_transcript(wos_runs[0])
-
-    # winner 是语义侧:position 随机化 + _translate 后 comparator 存 "with"/"without"/"tie"
-    # (老数据可能是匿名 A/B)。只对清晰赢家(with/without 侧)做分析;tie/空 → 没赢家,返 None。
-    # 旧代码只判 ==A/==B,语义时代永不命中 → 恒 None → 深度分析从未显示(stale-code bug)。
-    if winner_label in ("A", "with", "with_skill"):
+    winner_keys = ("with", "A", "with_skill") if winner_label == "with" else ("without", "B", "without_skill")
+    index = next(i for i, c in enumerate(benchmark.comparisons) if not c.failed and c.winner in winner_keys)
+    comparison_reasoning = _comparison_reasoning(
+        benchmark.comparisons[index].reasoning, winner_label, valid_winners, with_cnt, without_cnt
+    )
+    with_run, without_run = pairs[index]
+    if winner_label == "with":
         winner_skill, loser_skill = skill_content, "(no skill)"
-        winner_trans, loser_trans = ws_transcript, wos_transcript
-    else:  # _comparison_majority 只返回 with 或 without。
+        winner_trans, loser_trans = _load_transcript(with_run), _load_transcript(without_run)
+    else:
         winner_skill, loser_skill = "(no skill)", skill_content
-        winner_trans, loser_trans = wos_transcript, ws_transcript
-
-    # 代表判词取**整体胜者侧赢**的一个比较(和 winner 一致),不再用 comparisons[0].reasoning
-    # (可能和整体 winner 反)。ComparisonResult 无 eval/run 回指,无法把代表 comparison 映射到
-    # 对应 transcript——transcript 仍取 config 第一个 run(上方 ws_runs[0]/wos_runs[0]),这是
-    # 诚实局限;整体上下文靠下面的摘要 + 代表判词喂给 LLM。
-    comparison_reasoning = _comparison_reasoning(benchmark, winner_label, valid_winners, with_cnt, without_cnt)
+        winner_trans, loser_trans = _load_transcript(without_run), _load_transcript(with_run)
 
     _t0 = time.perf_counter()
     result = analyzer.analyze_comparison(
@@ -183,14 +177,7 @@ def _analyze_comparisons(benchmark, iteration_dir, analyzer, on_usage, on_durati
     return comp_analysis
 
 
-def _comparison_reasoning(benchmark, winner_label, valid_winners, with_cnt, without_cnt):
-    """Explain the majority winner using a representative comparison from that side."""
-    winner_keys = ("with", "A", "with_skill") if winner_label == "with" else ("without", "B", "without_skill")
-    representative = next(
-        (c for c in benchmark.comparisons if not c.failed and c.winner in winner_keys),
-        None,
-    )
-    rep_reasoning = representative.reasoning if representative else ""
+def _comparison_reasoning(rep_reasoning, winner_label, valid_winners, with_cnt, without_cnt):
     loser_label = "without" if winner_label == "with" else "with"
     winner_cnt, loser_cnt = (with_cnt, without_cnt) if winner_label == "with" else (without_cnt, with_cnt)
     tie_cnt = len(valid_winners) - with_cnt - without_cnt
@@ -201,13 +188,6 @@ def _comparison_reasoning(benchmark, winner_label, valid_winners, with_cnt, with
         f"以下为 {winner_label} 侧赢的一个代表性比较判词:\n{rep_reasoning}"
     )
     return comparison_reasoning
-
-
-def _comparison_run_paths(config_dir: Path) -> list[Path]:
-    """Prefer per-eval run paths when present, retaining the flat-layout fallback."""
-    runs = sorted(config_dir.glob("run-*"))
-    nested = sorted(config_dir.glob("eval-*/run-*"))
-    return nested if nested else runs
 
 
 def _comparison_majority(benchmark: BenchmarkData) -> tuple | None:

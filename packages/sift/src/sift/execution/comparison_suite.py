@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Callable, NamedTuple
 
-from sift.execution.run_paths import index_runs, is_nested
+from sift.execution.run_paths import paired_runs
 from sift.models import ComparisonResult
 from sift.scoring.comparator import BlindComparator
 from sift.scoring.prompts import ComparisonInputs
@@ -147,10 +147,7 @@ def run_comparisons(
     # 按 (eval_name, run_n) 显式配对,各自取最终 retry 目录。
     # 旧 glob("eval-*/run-*")+zip 会把 retry 目录混入(run-1、run-1-retry-1 都匹配),
     # with 侧多出的 retry 排序后错位配给 without 的下一个 run → 跨 eval 伪 tie。
-    ws_index = index_runs(side_a_dir, is_nested(side_a_dir))
-    wos_index = index_runs(side_b_dir, is_nested(side_b_dir))
-    common = sorted(set(ws_index) & set(wos_index))
-    pairs = [(ws_index[k], wos_index[k]) for k in common]
+    pairs = paired_runs(side_a_dir, side_b_dir)
     total = len(pairs)
     if total == 0:
         return []

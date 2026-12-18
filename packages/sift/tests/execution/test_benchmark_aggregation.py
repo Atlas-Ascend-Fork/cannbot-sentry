@@ -259,6 +259,34 @@ class TestBenchmarkAggregator:
         assert result is sentinel  # 旧代码这里 None(winner 'with' 不是 A/B)
 
     @staticmethod
+    def test_comparison_analysis_uses_matching_final_attempts(tmp_path: Path):
+        from unittest.mock import Mock
+
+        from sift.execution.analysis_suite import run_comparison_analysis
+        from sift.models import BenchmarkData, BenchmarkMetadata
+
+        skill = _comparison_skill(tmp_path, "---\nname: s\ndescription: d\n---\n# b\n")
+        for side, run in [
+            ("with_skill", "run-1"),
+            ("with_skill", "run-2"),
+            ("with_skill", "run-2-retry-1"),
+            ("without_skill", "run-2"),
+        ]:
+            path = tmp_path / side / "eval-1" / run
+            path.mkdir(parents=True)
+            (path / "transcript.md").write_text(run, encoding="utf-8")
+
+        benchmark = BenchmarkData(
+            metadata=BenchmarkMetadata(skill_name="s", skill_path=str(skill)),
+            comparisons=[ComparisonResult(winner="with")],
+        )
+        analyzer = Mock()
+        run_comparison_analysis(tmp_path, benchmark, analyzer)
+        pair = analyzer.analyze_comparison.call_args.kwargs["comparison"]
+        assert pair.winner_transcript == "run-2-retry-1"
+        assert pair.loser_transcript == "run-2"
+
+    @staticmethod
     def test_run_comparison_analysis_semantic_winner_mapping(tmp_path: Path):
         """语义 winner 正确映射 winner/loser transcript:with→ws 赢、without→wos 赢。"""
         from sift.execution.analysis_suite import run_comparison_analysis
@@ -292,43 +320,54 @@ class TestBenchmarkAggregator:
 
     @staticmethod
     def test_run_comparison_analysis_winner_by_overall_majority(tmp_path: Path):
-        """winner 不再取 comparisons[0],而是**整体多数票**(排除 failed/tie)。
-        场景:comparisons[0] 是 without 赢(与整体反),但整体 with 多 → winner 应=with,
-        代表判词也取 with 侧赢的、不是 comparisons[0] 的 without 判词。
-        RED:旧代码 winner=comparisons[0].winner → 'without'(反整体)。
-        """
+        """首轮胜方与整体相反时，判词和两侧 transcript 都取第二轮。"""
+        from sift.execution.analysis_suite import run_comparison_analysis
+        from sift.models import BenchmarkData, BenchmarkMetadata
+
+        skill_dir = _comparison_skill(tmp_path, "---\nname: s\ndescription: d\n---\n# b\n")
+        for run in range(1, 4):
+            for side in ("with", "without"):
+                path = tmp_path / f"{side}_skill" / f"run-{run}"
+                path.mkdir(parents=True)
+                (path / "transcript.md").write_text(f"{side}-{run}", encoding="utf-8")
+
+        captured: dict = {}
+        analyzer = type("A", (), {"analyze_comparison": lambda self, **kw: captured.update(kw) or "OK"})()
+        bd = BenchmarkData(
+            metadata=BenchmarkMetadata(skill_name="s", skill_path=str(skill_dir)),
+            comparisons=[
+                ComparisonResult(winner="without", reasoning="first"),
+                ComparisonResult(winner="with", reasoning="second"),
+                ComparisonResult(winner="with", reasoning="third"),
+            ],
+        )
+        run_comparison_analysis(tmp_path, bd, analyzer)
+        comparison = captured["comparison"]
+        assert comparison.winner == "with"
+        assert comparison.winner_transcript == "with-2"
+        assert comparison.loser_transcript == "without-2"
+        assert comparison.comparison_reasoning.endswith("second")
+        assert "with 侧胜 2 次、without 侧胜 1 次" in comparison.comparison_reasoning
+
+        # 失败的比较仍占用原始配对位置。
+        bd.comparisons[0] = ComparisonResult(winner="with", failed=True, reasoning="failed")
+        captured.clear()
+        run_comparison_analysis(tmp_path, bd, analyzer)
+        assert captured["comparison"].winner_transcript == "with-2"
+        assert captured["comparison"].comparison_reasoning.endswith("second")
+
+    @staticmethod
+    def test_run_comparison_analysis_skips_mismatched_pair_count(tmp_path: Path):
         from sift.execution.analysis_suite import run_comparison_analysis
         from sift.models import BenchmarkData, BenchmarkMetadata
 
         skill_dir = _comparison_skill(tmp_path, "---\nname: s\ndescription: d\n---\n# b\n")
         _comparison_transcripts(tmp_path)
-
-        captured: dict = {}
-        analyzer = type(
-            "A",
-            (),
-            {"analyze_comparison": lambda self, **kw: captured.update(kw) or "OK"},
-        )()
-
         bd = BenchmarkData(
             metadata=BenchmarkMetadata(skill_name="s", skill_path=str(skill_dir)),
-            comparisons=[
-                ComparisonResult(winner="without", reasoning="comparisons[0] 是 without 赢"),  # 反整体
-                ComparisonResult(winner="with", reasoning="with 赢 case A"),
-                ComparisonResult(winner="with", reasoning="with 赢 case B"),
-                ComparisonResult(winner="with", reasoning="with 赢 case C"),
-            ],  # with 3 > without 1
+            comparisons=[ComparisonResult(winner="with", reasoning="r") for _ in range(2)],
         )
-        run_comparison_analysis(tmp_path, bd, analyzer)
-        assert captured["comparison"].winner == "with"  # 整体多数票,不是 comparisons[0] 的 without
-        assert captured["comparison"].winner_transcript == "WS"
-        # 代表判词来自 with 侧赢的(不是 comparisons[0] 的 without 判词)
-        assert "comparisons[0]" not in captured["comparison"].comparison_reasoning
-        assert "with 赢 case" in captured["comparison"].comparison_reasoning
-        # 整体摘要
-        assert "[整体分布]" in captured["comparison"].comparison_reasoning
-        assert "3" in captured["comparison"].comparison_reasoning  # with 3 次
-        assert "1" in captured["comparison"].comparison_reasoning  # without 1 次
+        assert run_comparison_analysis(tmp_path, bd, object()) is None
 
     @staticmethod
     def test_run_comparison_analysis_focus_skill_is_tested_skill(tmp_path: Path):

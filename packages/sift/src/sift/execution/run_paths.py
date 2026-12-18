@@ -66,3 +66,10 @@ def index_runs(config_dir: Path, nested: bool) -> dict[tuple[str | None, int], P
                 continue
             indexed[key] = run_dir
     return {k: indexed[k] for k in sorted(indexed)}
+
+
+def paired_runs(side_a: Path, side_b: Path) -> list[tuple[Path, Path]]:
+    """比较和分析共用相同的题号、运行序号和最终重试目录。"""
+    left = index_runs(side_a, is_nested(side_a))
+    right = index_runs(side_b, is_nested(side_b))
+    return [(left[key], right[key]) for key in sorted(left.keys() & right.keys())]
