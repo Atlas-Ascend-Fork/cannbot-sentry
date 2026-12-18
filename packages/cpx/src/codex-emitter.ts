@@ -86,20 +86,28 @@ import { sessionFilePath, subagentFilePath, subagentMetaPath, appendClaudeLine, 
 import { proxySourceMarker } from './claude-emitter';
 
 interface ResponseInputItem {
-  type: string;
+  type?: string;
   role?: string;
-  content?: Array<{ type: string; text?: string }>;
+  content?: string | Array<{ type: string; text?: string }>;
   name?: string;
   arguments?: string;
   call_id?: string;
   output?: string;
 }
 interface ResponseRequestBody {
-  input?: ResponseInputItem[];
+  input?: string | ResponseInputItem[];
   tools?: unknown[];
   model?: string;
   instructions?: string;
   stream?: boolean;
+}
+
+function isMessage(item: ResponseInputItem): boolean {
+  return item.type === 'message' || (item.type === undefined && item.role !== undefined);
+}
+
+function inputText(content: ResponseInputItem['content']): string {
+  return typeof content === 'string' ? content : (content ?? []).map(c => c.text ?? '').join('');
 }
 
 function xLake<T extends Record<string, unknown>>(schema: string, data: T) {
@@ -164,7 +172,7 @@ function itemHash(it: ResponseInputItem): string {
     it.name ?? '',
     it.call_id ?? '',
     it.arguments ?? '',
-    (it.content ?? []).map((c) => `${c.type ?? ''}:${c.text ?? ''}`).join('\u0000'),
+    typeof it.content === 'string' ? ['string', it.content] : (it.content ?? []).map((c) => `${c.type ?? ''}:${c.text ?? ''}`).join('\u0000'),
     it.output ?? '',
   ];
   return crypto.createHash('md5').update(JSON.stringify(parts)).digest('hex');
@@ -208,8 +216,8 @@ function isStaticInjection(text: string): boolean {
 // task text (byte-identical to spawn_agent's input.message — the routing key).
 function threadIdentity(items: ResponseInputItem[]): string | null {
   for (const item of items) {
-    if (item.type !== 'message' || (item.role ?? 'user') !== 'user') continue;
-    const text = (item.content ?? []).map((c) => c.text ?? '').join('');
+    if (!isMessage(item) || (item.role ?? 'user') !== 'user') continue;
+    const text = inputText(item.content);
     if (!text) continue;
     if (isStaticInjection(text)) continue;
     return text;
@@ -258,14 +266,14 @@ function spawnTaskOf(input: unknown): string | null {
 // 子集——同基座重复注入的容灾）时取超集去重。产出进 claude 布局的
 // system 扩展字段（claude-emitter 的 request.body.system 同款位置），
 // insight 的 readFullContext 零改动消费。
-function systemPromptOf(body: ResponseRequestBody): string | undefined {
+function systemPromptOf(body: ResponseRequestBody, items: ResponseInputItem[]): string | undefined {
   const instructions = typeof body.instructions === 'string' && body.instructions
     ? body.instructions
     : null;
   const parts: string[] = [];
-  for (const item of body.input ?? []) {
-    if (item.type !== 'message' || (item.role ?? 'user') !== 'developer') continue;
-    const text = (item.content ?? []).map(c => c.text ?? '').join('');
+  for (const item of items) {
+    if (!isMessage(item) || (item.role ?? 'user') !== 'developer') continue;
+    const text = inputText(item.content);
     if (text) parts.push(text);
   }
   if (instructions == null) return parts.length > 0 ? parts.join('\n\n') : undefined;
@@ -278,12 +286,14 @@ function systemPromptOf(body: ResponseRequestBody): string | undefined {
 }
 
 function convertInputItem(item: ResponseInputItem): { type: string; message: { role: string; content: string | AnthropicContentBlock[] }; source: string; x_lake: { schema: string; version: number; data: { roundIndex: number; kind: string } } } | null {
-  if (item.type === 'message') {
+  if (isMessage(item)) {
     const role = item.role ?? 'user';
     if (role === 'assistant' || role === 'system' || role === 'developer') return null;
-    const content = item.content && item.content.length > 0
-      ? item.content.map(c => ({ type: 'text', text: c.text ?? '' })).filter(c => c.text)
-      : '';
+    const content = typeof item.content === 'string'
+      ? item.content
+      : item.content && item.content.length > 0
+        ? item.content.map(c => ({ type: 'text', text: c.text ?? '' })).filter(c => c.text)
+        : '';
     return {
       type: 'user',
       message: { role: 'user', content: content || '' },
@@ -334,7 +344,7 @@ function writeSubMeta(sid: string, d: SubagentDispatch, task: string): void {
 
 export function emit(rec: ProxyRecord): void {
   const body = rec.request.body as ResponseRequestBody | null;
-  if (!body?.input) return;
+  if (!body || (typeof body.input !== 'string' && !Array.isArray(body.input))) return;
 
   const sid = rec.sid;
   let state = sessionStates.get(sid);
@@ -348,9 +358,12 @@ export function emit(rec: ProxyRecord): void {
   }
   rememberSessionState(sid, state);
   const { contexts, dispatchByTask, taskByCallId, subMetaWritten } = state;
-  const items = body.input;
+  const stringInput = typeof body.input === 'string';
+  const items: ResponseInputItem[] = typeof body.input === 'string'
+    ? [{ type: 'message', role: 'user', content: body.input }]
+    : body.input;
   const contentBlocks = Array.isArray(rec.response.content) ? rec.response.content as AnthropicContentBlock[] : [];
-  const systemPrompt = systemPromptOf(body);
+  const systemPrompt = systemPromptOf(body, items);
 
   // 1) Dispatch registration: spawn_agent tool_use in THIS record's response
   // opens a subagent thread. Registered before any routing below — a later
@@ -449,29 +462,33 @@ export function emit(rec: ProxyRecord): void {
     (line.x_lake as { data: { roundIndex: number } }).data.roundIndex = ctx.roundIndex;
     appendClaudeLine(targetFile, { ...line, timestamp: toISO(rec.receivedAt) });
   };
-  const appendOnly = ctx.inputCursor === 0
-    || (items.length >= ctx.inputCursor && prefixAnchor(items, ctx.inputCursor) === ctx.anchorHash);
-  if (appendOnly) {
-    for (let i = ctx.inputCursor; i < items.length; i++) {
-      emitItem(items[i]);
-      const h = itemHash(items[i]);
-      ctx.seen.set(h, (ctx.seen.get(h) ?? 0) + 1);
-    }
+  if (stringInput) {
+    for (const item of items) emitItem(item);
   } else {
-    // multiset diff against the pre-rebuild state: the k-th occurrence of
-    // content X in the new input is already captured iff k <= seen(X)
-    const fresh = new Map<string, number>();
-    for (const item of items) {
-      const h = itemHash(item);
-      const occurrence = (fresh.get(h) ?? 0) + 1;
-      fresh.set(h, occurrence);
-      if (occurrence <= (ctx.seen.get(h) ?? 0)) continue;
-      emitItem(item);
+    const appendOnly = ctx.inputCursor === 0
+      || (items.length >= ctx.inputCursor && prefixAnchor(items, ctx.inputCursor) === ctx.anchorHash);
+    if (appendOnly) {
+      for (let i = ctx.inputCursor; i < items.length; i++) {
+        emitItem(items[i]);
+        const h = itemHash(items[i]);
+        ctx.seen.set(h, (ctx.seen.get(h) ?? 0) + 1);
+      }
+    } else {
+      // multiset diff against the pre-rebuild state: the k-th occurrence of
+      // content X in the new input is already captured iff k <= seen(X)
+      const fresh = new Map<string, number>();
+      for (const item of items) {
+        const h = itemHash(item);
+        const occurrence = (fresh.get(h) ?? 0) + 1;
+        fresh.set(h, occurrence);
+        if (occurrence <= (ctx.seen.get(h) ?? 0)) continue;
+        emitItem(item);
+      }
+      ctx.seen = fresh;
     }
-    ctx.seen = fresh;
+    ctx.inputCursor = items.length;
+    ctx.anchorHash = items.length > 0 ? prefixAnchor(items, items.length) : null;
   }
-  ctx.inputCursor = items.length;
-  ctx.anchorHash = items.length > 0 ? prefixAnchor(items, items.length) : null;
 
   // 5) Assistant line for this round, into the same thread file.
   // 行时间戳用 lastByteAt（客户端感知的响应结束）：completedAt 含 dump I/O

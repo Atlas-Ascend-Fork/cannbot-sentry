@@ -18,7 +18,7 @@
 // 关键回归：旧实现 contextKey='main' 硬编码——子代理 input 被主线程游标吞掉、
 // roundIndex 串扰；本测试钉死两线程的文件隔离与各自独立的轮次号。
 
-import { describe, it, expect, beforeAll, afterEach, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach, beforeEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -329,5 +329,182 @@ describe('Bounded per-session Responses capture', () => {
         expect(fs.existsSync(sessionMetaPath(sid))).toBe(true);
       }
     });
+  });
+});
+
+describe('Responses request message forms', () => {
+  interface CaptureLine {
+    type: string;
+    message: { content: string | Array<Record<string, unknown>> };
+    x_lake: { data: { roundIndex: number } };
+  }
+
+  const texts = ['', '0', 'hello\nworld', '汉字🙂'];
+  let directory: string;
+  let oldDirectory: string | undefined;
+  let emit: typeof import('../../src/codex-emitter').emit;
+  let calls = 0;
+
+  beforeEach(async () => {
+    vi.resetModules();
+    oldDirectory = process.env.CONTEXT_PROXY_DIR;
+    directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cpx-message-forms-'));
+    process.env.CONTEXT_PROXY_DIR = directory;
+    emit = (await import('../../src/codex-emitter')).emit;
+  });
+
+  afterEach(() => {
+    fs.rmSync(directory, { recursive: true, force: true });
+    if (oldDirectory === undefined) delete process.env.CONTEXT_PROXY_DIR;
+    else process.env.CONTEXT_PROXY_DIR = oldDirectory;
+  });
+
+  afterAll(() => {
+    if (process.env.CANNBOT_HOST_CALL_AUDIT) {
+      fs.writeFileSync(process.env.CANNBOT_HOST_CALL_AUDIT, JSON.stringify({ actualEmitterCalls: calls }));
+    }
+  });
+
+  function capture(input: unknown, round = 0): void {
+    const record: ProxyRecord = {
+      sid: 'message-forms-host', protocol: 'responses',
+      receivedAt: 1000 + round, completedAt: 1100 + round, latencyMs: 100, ttftMs: 5,
+      request: { path: '/v1/responses', model: 'fixture-model', body: { input } },
+      response: { status: 200, model: 'fixture-model', stop_reason: 'completed',
+        content: [{ type: 'text', text: 'fixture reply' }], usage: { input_tokens: 5, output_tokens: 2 } },
+    };
+    const original = JSON.stringify(record);
+    calls++;
+    emit(record);
+    expect(JSON.stringify(record)).toBe(original);
+  }
+
+  function lines(): CaptureLine[] {
+    return fs.readFileSync(path.join(directory, 'cpx-message-forms-host.jsonl'), 'utf8')
+      .trim().split('\n').map(line => JSON.parse(line));
+  }
+
+  function userText(line: CaptureLine): string {
+    return typeof line.message.content === 'string'
+      ? line.message.content
+      : line.message.content.map(block => block.text ?? '').join('');
+  }
+
+  function assertReply(line: CaptureLine): void {
+    expect(line.type).toBe('assistant');
+    expect(line.message.content).toEqual([{ type: 'text', text: 'fixture reply' }]);
+  }
+
+  describe('Responses message input forms (real emitter and filesystem)', () => {
+    it.each(texts)('captures every current-turn string input %j', text => {
+      capture(text, 0);
+      capture(text, 1);
+      capture(`${text} next`, 2);
+      const output = lines();
+      expect(output.map(line => line.type)).toEqual(['user', 'assistant', 'user', 'assistant', 'user', 'assistant']);
+      expect([output[0], output[2], output[4]].map(userText)).toEqual([text, text, `${text} next`]);
+      expect([output[1], output[3], output[5]].map(line => line.x_lake.data.roundIndex)).toEqual([0, 1, 2]);
+      [output[1], output[3], output[5]].forEach(assertReply);
+    });
+
+    for (const type of ['message', undefined]) {
+      it.each(texts)(`captures user content string with type=${type}: %j`, text => {
+        capture([{ ...(type ? { type } : {}), role: 'user', content: text }]);
+        const output = lines();
+        expect(output.map(line => line.type)).toEqual(['user', 'assistant']);
+        expect(userText(output[0])).toBe(text);
+        assertReply(output[1]);
+      });
+
+      it(`captures multiple text parts with type=${type}`, () => {
+        capture([{ ...(type ? { type } : {}), role: 'user', content: [
+          { type: 'input_text', text: 'first 汉字' }, { type: 'input_text', text: ' second 🙂' },
+        ] }]);
+        const output = lines();
+        expect(output.map(line => line.type)).toEqual(['user', 'assistant']);
+        expect(userText(output[0])).toBe('first 汉字 second 🙂');
+        assertReply(output[1]);
+      });
+
+      for (const role of ['assistant', 'system', 'developer']) {
+        for (const content of ['hidden text', [{ type: 'input_text', text: 'hidden text' }]]) {
+          it(`keeps ${role} out of user capture, type=${type}, content=${typeof content}`, () => {
+            capture([{ ...(type ? { type } : {}), role, content }]);
+            const output = lines();
+            expect(output.map(line => line.type)).toEqual(['assistant']);
+            assertReply(output[0]);
+          });
+        }
+      }
+    }
+
+    it('retains array prefix cursor and emits appended easy messages once', () => {
+      const first = { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'first' }] };
+      const second = { role: 'user', content: 'second' };
+      capture([first], 0);
+      capture([first, second], 1);
+      const output = lines();
+      expect(output.map(line => line.type)).toEqual(['user', 'assistant', 'user', 'assistant']);
+      expect([output[0], output[2]].map(userText)).toEqual(['first', 'second']);
+      [output[1], output[3]].forEach(assertReply);
+    });
+
+    it('preserves function outputs and ignores unrelated input item types', () => {
+      capture([
+        { type: 'function_call', call_id: 'call-fixture', name: 'read', arguments: '{}' },
+        { type: 'function_call_output', call_id: 'call-fixture', output: 'tool fixture' },
+        { type: 'unknown', role: 'user', content: 'unrelated' },
+      ]);
+      const output = lines();
+      expect(output.map(line => line.type)).toEqual(['user', 'assistant']);
+      expect(output[0].message.content).toEqual([{ type: 'tool_result', tool_use_id: 'call-fixture', content: 'tool fixture' }]);
+      assertReply(output[1]);
+    });
+
+    it.each([null, undefined, {}, { unexpected: 'object' }, 0, 1, false, true])('ignores invalid input %j and preserves the next valid request', input => {
+      capture(input);
+      expect(fs.readdirSync(directory)).toEqual([]);
+      capture('valid following request', 1);
+      expect(lines().map(line => line.type)).toEqual(['user', 'assistant']);
+      expect(userText(lines()[0])).toBe('valid following request');
+      assertReply(lines()[1]);
+    });
+
+    it('records a reply for an empty input array', () => {
+      capture([]);
+      expect(lines().map(line => line.type)).toEqual(['assistant']);
+      assertReply(lines()[0]);
+    });
+  });
+
+  describe('message forms through the current thread and compaction model', () => {
+    it('keeps an array history cursor across intervening current-turn strings', () => {
+      const first = { role: 'user', content: 'first array prompt' };
+      const second = { role: 'user', content: 'second array prompt' };
+      capture([first], 0);
+      capture('current string', 1);
+      capture([first, second], 2);
+      capture('current string', 3);
+      capture([first, second], 4);
+      const output = lines();
+      expect(output.filter(line => line.type === 'user').map(userText)).toEqual([
+        'first array prompt', 'current string', 'second array prompt', 'current string',
+      ]);
+      expect(output.filter(line => line.type === 'assistant')
+        .map(line => line.x_lake.data.roundIndex)).toEqual([0, 1, 2, 3, 4]);
+    });
+
+    for (const type of ['message', undefined]) {
+      it('captures a developer string as system context with type=' + type, () => {
+        capture([
+          { ...(type ? { type } : {}), role: 'developer', content: 'Fixture developer instructions' },
+          { role: 'user', content: 'Visible fixture prompt' },
+        ]);
+        const output = lines();
+        expect(output.filter(line => line.type === 'user').map(userText)).toEqual(['Visible fixture prompt']);
+        expect((output.find(line => line.type === 'assistant') as CaptureLine & { system: string }).system)
+          .toBe('Fixture developer instructions');
+      });
+    }
   });
 });
