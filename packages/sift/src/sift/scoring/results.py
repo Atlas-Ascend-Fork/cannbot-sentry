@@ -84,10 +84,13 @@ def parse_comparison_result(response: str) -> ComparisonResult:
     result = None
     for data in _outer_scoring_objects(response):
         winner = data.get("winner")
-        if not isinstance(winner, str) or not winner.strip():
+        if not isinstance(winner, str):
+            continue
+        winner = winner.strip().upper()
+        if winner not in ("A", "B", "TIE"):
             continue
         try:
-            result = ComparisonResult.model_validate(data)
+            result = ComparisonResult.model_validate({**data, "winner": winner})
         except Exception:
             logging.getLogger(__name__).debug(
                 "Invalid comparison JSON candidate", exc_info=True
