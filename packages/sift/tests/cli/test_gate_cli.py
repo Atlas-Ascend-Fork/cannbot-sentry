@@ -10,6 +10,7 @@
 
 import json
 
+import pytest
 from typer.testing import CliRunner
 
 from sift.cli.main import app
@@ -187,3 +188,35 @@ def test_gate_baseline_missing_exit2(tmp_path):
     r = cli.invoke(app, ["gate", str(bp), "--baseline", str(tmp_path / "nope.json"), "-o", str(tmp_path / "g.json")])
     assert r.exit_code == 2
     assert not (tmp_path / "g.json").exists()
+
+
+@pytest.mark.parametrize("run_id", [1, "1"])
+def test_gate_frozen_numeric_string_id_matches_run(tmp_path, run_id):
+    from sift.evals.baseline import freeze_baseline
+
+    source = tmp_path / "evals.json"
+    source.write_text(json.dumps({"skill_name": "sk", "evals": [{"id": "01", "prompt": "p"}]}), encoding="utf-8")
+    baseline, _ = freeze_baseline(source)
+    bp = _write_bench(tmp_path / "benchmark.json", "+0.27", runs=[_run_entry(run_id, "v1", 2, 2)])
+    result = cli.invoke(app, ["gate", str(bp), "--baseline", str(baseline), "--strict-drift"])
+    assert result.exit_code == 0
+    verdict = json.loads((tmp_path / "gate.json").read_text(encoding="utf-8"))
+    assert verdict["axes"]["drift"]["verdict"] == "PASS"
+
+
+def test_gate_invalid_baseline_id_is_usage_error(tmp_path):
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text(json.dumps({"evals": [{"id": 1.5}]}), encoding="utf-8")
+    bp = _write_bench(tmp_path / "benchmark.json", "+0.27", runs=[_run_entry(1, "v1", 2, 2)])
+    result = cli.invoke(app, ["gate", str(bp), "--baseline", str(baseline), "--strict-drift"])
+    assert result.exit_code == 2
+    assert not (tmp_path / "gate.json").exists()
+
+
+def test_gate_invalid_run_id_is_usage_error(tmp_path):
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text(json.dumps({"evals": [{"id": 1}]}), encoding="utf-8")
+    bp = _write_bench(tmp_path / "benchmark.json", "+0.27", runs=[_run_entry(1.5, "v1", 2, 2)])
+    result = cli.invoke(app, ["gate", str(bp), "--baseline", str(baseline), "--strict-drift"])
+    assert result.exit_code == 2
+    assert not (tmp_path / "gate.json").exists()

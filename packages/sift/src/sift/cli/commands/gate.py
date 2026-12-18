@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Optional
 
 import typer
+from pydantic import TypeAdapter
 
 from sift.cli.main import app, console
 from sift.cli.options import options_command
@@ -79,10 +80,11 @@ def gate(cli_options: GateCommandOptions):
             raise typer.Exit(code=2)
         try:
             bdata = json.loads(cli_options.baseline.read_text(encoding="utf-8"))
+            raw_ids = [e["id"] for e in bdata.get("evals", []) if isinstance(e, dict) and "id" in e]
+            baseline_ids = TypeAdapter(set[int]).validate_python(raw_ids)
         except Exception as exc:
             console.print(f"[red]Error:[/red] failed to parse baseline: {exc}")
             raise typer.Exit(code=2) from exc
-        baseline_ids = {e["id"] for e in bdata.get("evals", []) if isinstance(e, dict) and "id" in e}
 
     try:
         result = evaluate_gate(

@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+from pydantic import TypeAdapter
+
 from .models import AxisVerdict, GateResult
 
 
@@ -180,7 +182,8 @@ def _eval_drift(
     非 strict:有漂移只 warning(返回 None);strict 且有漂移 → FAIL 轴。"""
     if baseline_ids is None:
         return None
-    run_ids = {r.get("eval_id") for r in (benchmark.get("runs") or []) if r.get("eval_id") is not None}
+    raw_ids = [r["eval_id"] for r in (benchmark.get("runs") or []) if r.get("eval_id") is not None]
+    run_ids = TypeAdapter(set[int]).validate_python(raw_ids)
     added = sorted(run_ids - baseline_ids)
     removed = sorted(baseline_ids - run_ids)
     if not added and not removed:
