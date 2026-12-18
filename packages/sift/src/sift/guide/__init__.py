@@ -185,7 +185,16 @@ def _sync_target(target: str, shipped: str, want: str, state: dict[str, str]) ->
     file = skill_file(target)
     key = str(file)
     written = state.get(key)
-    current = _read_text(file)
+    try:
+        current = file.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        current = None
+    except UnicodeDecodeError:
+        # Preserve a local file that is not UTF-8, even without a sync record.
+        return _SKIP, []
+    except OSError as error:
+        action = _UPDATE if written is not None else _INSTALL
+        return _SKIP, [_failure_notice(action, file, error)]
 
     if current is not None and _digest(current) == want:
         # 已经是最新。没有记录的(更早的版本装的)在这里记下来,之后按 sift 写过的文件对待

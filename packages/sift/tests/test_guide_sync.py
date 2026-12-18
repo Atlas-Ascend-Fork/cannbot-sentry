@@ -228,6 +228,21 @@ def test_off_switch_leaves_an_installed_skill_untouched(capsys, monkeypatch, shi
     assert skill_file("claude").read_text(encoding="utf-8") == SHIPPED
 
 
+def test_non_utf8_skill_without_sync_record_is_preserved(tmp_path):
+    local = skill_file("claude")
+    local.parent.mkdir(parents=True)
+    original = b"local skill\xff"
+    local.write_bytes(original)
+
+    result = sync()
+
+    assert local.read_bytes() == original
+    assert result.installed == ["opencode"]
+    assert result.updated == []
+    assert str(local) not in recorded(tmp_path)
+    assert skill_file("opencode").read_text(encoding="utf-8") == SHIPPED
+
+
 def test_a_target_that_cannot_be_written_is_reported_and_the_others_still_sync(capsys, tmp_path):
     # 父目录位置上放一个普通文件:skills 目录建不出来
     blocker = tmp_path / ".claude"
